@@ -79,10 +79,26 @@ test "a hundred wins at once" {
     assert g.phase == core.PHASE_OVER && g.winner == 1
 }
 
-test "zones don't overlap, and end at the lap" {
-    let (a, _) = zone_of(core.vec(0.0, 0.0, 0.3))
-    let (b, lap) = zone_of(core.vec(0.45, 0.0, 0.0))
-    let (c, _) = zone_of(core.vec(0.0, 0.0, 0.0))
-    let (d, _) = zone_of(core.vec(0.3, 0.0, 0.3))
-    assert a == 0 && b == 1 && lap && c == NOBODY && d == NOBODY
+test "zones don't overlap, and reach into the lap" {
+    assert zone_of(core.vec(0.0, 0.0, 0.3)) == 0 && zone_of(core.vec(0.45, 0.0, 0.0)) == 1
+    assert zone_of(core.vec(0.05, -0.4, 0.8)) == 0
+    assert zone_of(core.vec(0.0, 0.0, 0.0)) == NOBODY && zone_of(core.vec(0.3, 0.0, 0.3)) == NOBODY
+}
+
+test "a bill that flies over the edge into the lap is laid on the pile" {
+    let g = Game.new(3, 1, 0, 0.0)
+    g.phase = core.PHASE_PLAY
+    g.clock = 100.0
+    g.notes[0] = Note { value: 5 }
+    g.dealt = 1
+    g.world.drop_bill(0, core.vec(0.05, 0.02, 0.50), 0.4)
+    let still = quiet()
+    still[0] = std.f32.to_bits(0.35)
+    still[1] = std.f32.to_bits(0.42)
+    still[2] = core.FLAG_HUMAN
+    // It falls past the table, and is caught before it counts as lost.
+    for _ in 0u32..90 { g.step(still) }
+    let at = g.world.bill_at(0)
+    assert g.money[0] == 5 && !g.world.bills[0].carried
+    assert core.length(core.flat(at - pile(0))) < 0.03 && core.yof(at) > -0.001 && core.yof(at) < 0.02
 }

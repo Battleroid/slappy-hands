@@ -15,6 +15,8 @@ run as one WebAssembly module; the picture is drawn with WebGPU.
 | Pull the mouse back | the bill comes along, if the grip holds |
 | Hold the button while stuck | the hand peels off |
 
+The game keeps the mouse while you play. Escape gives it back, and pauses a match against bots.
+
 Bills are dealt one after another and grow from $1 to $50. A bill on a mat counts for its owner until somebody drags it off
 again. When time runs out on a tie, play goes on until somebody is ahead.
 
@@ -48,6 +50,7 @@ slappy.example.com {
 |---|---|---|
 | `PORT` | `8080` | where the server listens |
 | `HOST` | `0.0.0.0` | the address it listens on |
+| `BASE_PATH` | | where the game lies on its site, such as `/slappy-hands`, behind a proxy that doesn't strip the path |
 | `ICE_SERVERS` | `[]` | a JSON list of STUN or TURN servers for `RTCPeerConnection` |
 
 The browsers of a room talk to each other directly where they can. Otherwise everything goes through the server, so rooms work
@@ -73,6 +76,7 @@ npm start                   # http://localhost:8080/
 | `node tools/match.mjs 48 1` | 48 matches between bots of level 1, and how they went |
 | `node tools/online.mjs` | a room of four pages, one of them on a bad line, compared step by step |
 | `node tools/play.mjs` | plays with a real mouse; checks sound, results and frame times |
+| `node tools/grab.mjs` | how often slaps that are aimed or timed badly still bring a bill home |
 | `node tools/shots.mjs` | pictures of fixed scenes, into `captures/` |
 
 `?tune` on the page's address shows sliders for the physics.
@@ -93,8 +97,8 @@ tools/       build, tests, pictures
 - **Physics.** Everything is solved together with XPBD, 60 steps a second of 12 parts each. A hand is a cage of 198 points in
   405 tetrahedra that keeps its volume, so it bulges when it lands and thins when it is pulled. Where it touches something,
   bonds form that hold well against sliding and badly against lifting, and break one at a time; peeling, slipping and
-  tug-of-war follow from that. One thing is not physics: a throw bends slightly toward a bill it would nearly hit
-  (`TUNE_AIM`; 0 turns it off).
+  tug-of-war follow from that. Two things are not physics: a throw bends toward a bill it would nearly hit, more for
+  people than for bots (`TUNE_AIM`; 0 turns it off), and a bill you have won slides onto your pile by itself.
 - **Picture.** The gel colors light by how far it goes through it, scatters it inside, bends what is behind it, and gathers
   sunlight into caustics on the table.
 - **Rooms.** The physics gives the same result in every browser, so only the mouse and button of each player travel. Pages

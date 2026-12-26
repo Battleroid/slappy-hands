@@ -13,6 +13,8 @@ pub struct Bill {
     pub rough: f32 = 1.0
     /// The seat whose hand doesn't stick to it, because it lies on that seat's pile; 9 for none.
     pub spared: u32 = 9
+    /// Somebody's free hand is putting it on a pile: `carry_bill` moves it, and nothing else does.
+    pub carried: bool = false
 }
 
 /// Two points of a bill that keep their distance: along the threads, across them, or over a possible fold.
@@ -140,6 +142,35 @@ fn World.settle_paper(mut w: World) {
     }
 }
 
+/// Moves a bill by `by` while flattening it, as a hand would that lays it on a pile. `angle` is how it is to lie.
+pub fn World.carry_bill(mut w: World, bill: u64, by: simd<f32, 4>, angle: f32) {
+    let first = PAPERS + bill * PAPER
+    let middle = w.bill_at(bill)
+    let (s, c) = std.f32.sin_cos(angle)
+    let long = core.vec(c, 0.0, s)
+    let tall = core.vec(-s, 0.0, c)
+    // The nearest way to lie so: either end first, and with the side up that is up.
+    if core.dot(w.x[first + ACROSS - 1] - w.x[first], long) < 0.0 {
+        long = core.scale(long, -1.0)
+        tall = core.scale(tall, -1.0)
+    }
+    if core.yof(w.facing(first, PAPER / 2 + ACROSS / 2)) < 0.0 { tall = core.scale(tall, -1.0) }
+    for j in 0u64..DOWN {
+        for i in 0u64..ACROSS {
+            let n = first + j * ACROSS + i
+            let flat = middle + core.scale(long, (i.to_f32() / (ACROSS - 1).to_f32() - 0.5) * WIDE) + core.scale(tall, (j.to_f32() / (DOWN - 1).to_f32() - 0.5) * TALL)
+            w.x[n] = w.x[n] + core.scale(flat - w.x[n], 0.15) + by
+            w.from[n] = w.x[n]
+            w.v[n] = core.zero()
+        }
+    }
+    let b = w.bills[bill]
+    b.carried = true
+    b.awake = true
+    b.calm = 0.0
+    w.bills[bill] = b
+}
+
 /// Wakes what lay on a bill that is gone, so that it comes down.
 pub fn World.wake_around(mut w: World, at: simd<f32, 4>) {
     for b in 0u64..BILLS {
@@ -159,7 +190,7 @@ fn World.find_paper(mut w: World) {
             hi = std.simd.f32x4.max(hi, w.x[i])
         }
         for b in 0u64..BILLS {
-            if !w.bills[b].used || w.bills[b].spared == s.to_u32() { continue }
+            if !w.bills[b].used || w.bills[b].carried || w.bills[b].spared == s.to_u32() { continue }
             let mid = w.bill_at(b)
             let r: f32 = 0.09
             if core.xof(mid) + r < core.xof(lo) || core.xof(mid) - r > core.xof(hi) || core.zof(mid) + r < core.zof(lo) || core.zof(mid) - r > core.zof(hi) || core.yof(mid) + r < core.yof(lo) || core.yof(mid) - r > core.yof(hi) { continue }
@@ -235,7 +266,7 @@ fn World.move_paper(mut w: World, g: simd<f32, 4>) {
     let links = w.paper.len()
     let loose = 1.0 / (H * H)
     for b in 0u64..BILLS {
-        if !w.bills[b].used || !w.bills[b].awake { continue }
+        if !w.bills[b].used || !w.bills[b].awake || w.bills[b].carried { continue }
         let first = PAPERS + b * PAPER
         for i in 0u64..PAPER {
             let n = first + i
@@ -278,7 +309,7 @@ fn World.move_paper(mut w: World, g: simd<f32, 4>) {
 fn World.press_paper(mut w: World) {
     for b in 0u64..BILLS {
         let bill = w.bills[b]
-        if !bill.used || !bill.awake { continue }
+        if !bill.used || !bill.awake || bill.carried { continue }
         let floor = 0.0004 + bill.layer.to_f32() * THICK
         let first = PAPERS + b * PAPER
         for n in first..first + PAPER {
@@ -298,7 +329,7 @@ fn World.press_paper(mut w: World) {
 fn World.calm_paper(mut w: World) {
     let back = 1.0 / H
     for b in 0u64..BILLS {
-        if !w.bills[b].used || !w.bills[b].awake { continue }
+        if !w.bills[b].used || !w.bills[b].awake || w.bills[b].carried { continue }
         let first = PAPERS + b * PAPER
         for n in first..first + PAPER {
             let v = core.scale(w.x[n] - w.from[n], back)

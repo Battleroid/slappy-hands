@@ -44,10 +44,20 @@ export async function live() {
     await press(page, 'Play against bots');
     await page.until('slappy.match && !slappy.match.watch && slappy.state?.state[1] === 1', 15);
     await page.evaluate(EYE);
+    check(await page.evaluate("document.pointerLockElement?.id === 'view' && document.body.classList.contains('held')"), 'the match takes the mouse');
+    await page.evaluate('document.exitPointerLock()');
+    await page.until("document.querySelector('#card h2')?.textContent === 'Paused'", 5);
+    const stopped = await page.evaluate('slappy.state.tick'); await wait(400);
+    check(await page.evaluate('slappy.state.tick') <= stopped + 2, 'giving the mouse back pauses a match against bots');
+    await press(page, 'Keep playing'); await wait(400);
+    check(await page.evaluate("document.pointerLockElement?.id === 'view' && slappy.state.tick") > stopped + 10, 'and it goes on with the mouse taken again');
+    await mouse(page, 'mouseMoved', W / 2, H * 0.66, false); await wait(50);
+    await page.evaluate('slappy.pointer.place(0, 0.436)');
     let fastest = 0, most = 0, stuck = 0, held = 0, throws = 0;
     for (const end = Date.now() + 35_000; Date.now() < end;) {
       // Up with the hand, circles of about 9 cm, let go when it flies at a bill, wait, pull back.
       const cx = W / 2, cy = H * 0.66, r = 72, begin = performance.now();
+      await mouse(page, 'mouseMoved', cx, cy + r, false);
       await mouse(page, 'mousePressed', cx, cy + r, true);
       for (let t = 0; t < 4; t = (performance.now() - begin) / 1000) {
         const a = t * 14;
@@ -72,6 +82,7 @@ export async function live() {
     check(stuck > throws / 2, 'throws land and stick');
     check(held > 0, 'throws take hold of bills');
     check(most > 0, 'bills are dragged home');
+    check(await page.evaluate('!!document.pointerLockElement'), 'the mouse stays with the game');
     const loud = await page.evaluate('loud');
     check(loud > 0.02, `sound is heard (loudest ${loud.toFixed(2)})`);
     check(page.complaints.length === 0, `no complaints from the page ${page.complaints.slice(0, 3).join('; ')}`);

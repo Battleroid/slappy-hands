@@ -33,6 +33,9 @@ export function createMenu(root, settings) {
         pick('sound', 'Sound', [['on', 'On'], ['off', 'Off']], settings, changed));
     },
     fill(value) { if (code) { code.value = value.slice(0, 4).toUpperCase(); code.form.querySelector('button').focus(); } },
+    pause({ waits, go, leave }) {
+      put(h('h2', {}, waits ? 'Paused' : 'Hands off!'), h('p', {}, waits ? 'The table waits for you.' : 'The match goes on without you.'), h('button', { class: 'big', onclick: go }, 'Keep playing'), h('div', { class: 'row' }, h('button', { onclick: () => leave() }, 'Leave')));
+    },
     lobby({ code: name, people, seat, host, start, leave }) {
       const link = `${location.origin}${location.pathname}?room=${name}`, copy = h('button', { onclick: async () => { try { await navigator.clipboard.writeText(link); copy.textContent = 'Copied'; } catch { copy.textContent = link; } } }, 'Copy link');
       put(

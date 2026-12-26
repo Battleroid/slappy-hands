@@ -17,6 +17,8 @@ const canvas = document.getElementById('view'), card = document.getElementById('
 const menu = createMenu(card, settings), sound = createSound(() => settings.sound === 'on');
 const absolute = () => performance.timeOrigin + performance.now();
 let renderer, worker, compiled, hand, points, hud;
+/** The card or the table: `held`, beside it, is the mouse's. */
+const show = (what) => { document.body.classList.toggle('menu', what === 'menu'); document.body.classList.toggle('play', what === 'play'); };
 let turn = 0, before = null, latest = null, match = null, room = null;
 const mix = [];
 
@@ -28,14 +30,34 @@ function start({ role = 'alone', seat = 0, seats = 15, seed = crypto.getRandomVa
   hud.begin(match);
   worker.postMessage({ type: 'start', turn: ++turn, compiled, points, hand: hand.points, role: role === 'guest' ? 'guest' : 'host', seat, seeds: 0, seed, seats, level, seconds, tune: tuned() });
   if (from) worker.postMessage({ type: 'load', saved: from });
-  document.body.className = watch ? 'menu' : 'play';
+  show(watch ? 'menu' : 'play');
+  pointer.place(0, 0.42);
   pointer.on = !watch;
   if (!watch) menu.clear();
 }
 const attract = () => { room?.close(); room = null; start({ watch: true, seat: -1, level: 2 }); };
 const tuned = () => [...query].filter(([k]) => k.toUpperCase() in TUNE).map(([k, v]) => [TUNE[k.toUpperCase()], Number(v)]);
 
-const pointer = watchPointer(canvas, ({ x, z, hold }) => worker?.postMessage({ type: 'mouse', x, z, hold }));
+const pointer = watchPointer(canvas, ({ x, z, hold }) => worker?.postMessage({ type: 'mouse', x, z, hold }), {
+  held: (yes) => document.body.classList.toggle('held', yes),
+  lost: pause,
+});
+
+/** The player has taken the mouse back. Alone, the match waits; in a room it goes on. */
+function pause() {
+  if (!match || match.watch || match.over) return;
+  const own = match, waits = match.role === 'alone';
+  pointer.on = false;
+  if (waits) worker.postMessage({ type: 'pause', on: true });
+  show('menu');
+  menu.pause({ waits, leave: home, go: () => {
+    if (match !== own) return;
+    menu.clear();
+    show('play');
+    if (waits) worker.postMessage({ type: 'pause', on: false });
+    pointer.on = true;
+  } });
+}
 
 function onWorker({ data }) {
   if (data.turn !== turn) return;      // still about the match before
@@ -51,7 +73,7 @@ function onWorker({ data }) {
   if (data.mine && match?.role === 'guest') room?.mine(data.mine);
   if (data.saved) room?.saved(data.saved);
   if (data.astray) room?.astray();
-  if (data.error) { document.body.className = 'menu'; menu.problem(data.error, attract); }
+  if (data.error) { pointer.on = false; show('menu'); menu.problem(data.error, attract); }
 }
 
 function happen(event) {
@@ -67,7 +89,7 @@ function finish() {
   const state = latest.state, own = match;
   setTimeout(() => {
     if (match !== own) return;
-    document.body.className = 'menu'; pointer.on = false;
+    show('menu'); pointer.on = false;
     const money = Array.from({ length: SIZE.SEATS }, (_, s) => ({ seat: s, name: hud.nameOf(s), money: state[STATE.SEATS + s * SEAT.WORDS + SEAT.MONEY], css: GELS[s].css, me: s === match.seat })).filter((p) => match.seats >> p.seat & 1).sort((a, b) => b.money - a.money);
     menu.results({ money, won: state[STATE.WINNER] === match.seat, canAgain: match.role !== 'guest', again: () => (match.role === 'host' ? room.start() : start({})), leave: home });
   }, 2600);
@@ -158,6 +180,6 @@ async function boot() {
   else home();
   if (code && !query.has('play')) menu.fill(code);
   // For the scripts in tools/ that look at the page.
-  window.slappy = { get state() { return latest; }, get frames() { return frames; }, renderer, worker, get match() { return match; }, get room() { return room; }, start, attract };
+  window.slappy = { get turn() { return turn; }, get state() { return latest; }, get frames() { return frames; }, renderer, worker, pointer, get match() { return match; }, get room() { return room; }, start, attract };
 }
 boot().catch((error) => { console.error(error); menu.problem(error.message, () => location.reload()); });

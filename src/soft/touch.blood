@@ -1,0 +1,86 @@
+namespace soft
+
+// Hands and cords of different players against each other: soft balls around their points, a little tacky.
+
+@derive(Copy)
+pub struct Touch {
+    a: u32
+    b: u32
+    reach: f32
+}
+const GEL: f32 = 0.0048
+const ROPE: f32 = 0.0030
+/// How far two points may be at the start of a step to be looked at during it.
+const LOOK: f32 = 0.03
+
+fn World.box_of(w: World, seat: u64) -> (simd<f32, 4>, simd<f32, 4>) {
+    let lo = w.x[seat * BODY]
+    let hi = lo
+    for i in seat * BODY..seat * BODY + BODY {
+        lo = std.simd.f32x4.min(lo, w.x[i])
+        hi = std.simd.f32x4.max(hi, w.x[i])
+    }
+    (lo - core.all(LOOK), hi + core.all(LOOK))
+}
+
+fn World.find_touches(mut w: World) {
+    w.near.clear()
+    for s in 0u64..SEATS {
+        if !w.grips[s].taken { continue }
+        let (lo, hi) = w.box_of(s)
+        for t in s + 1..SEATS {
+            if !w.grips[t].taken { continue }
+            let (lo2, hi2) = w.box_of(t)
+            let from = std.simd.f32x4.max(lo, lo2)
+            let to = std.simd.f32x4.min(hi, hi2)
+            if core.xof(from) > core.xof(to) || core.yof(from) > core.yof(to) || core.zof(from) > core.zof(to) { continue }
+            w.pair(s * BODY, t * BODY, from, to)
+        }
+    }
+}
+
+priv fn inside(x: simd<f32, 4>, lo: simd<f32, 4>, hi: simd<f32, 4>) -> bool {
+    core.xof(x) >= core.xof(lo) && core.xof(x) <= core.xof(hi) && core.zof(x) >= core.zof(lo) && core.zof(x) <= core.zof(hi) && core.yof(x) >= core.yof(lo) && core.yof(x) <= core.yof(hi)
+}
+
+fn World.pair(mut w: World, a: u64, b: u64, lo: simd<f32, 4>, hi: simd<f32, 4>) {
+    for i in 0u64..BODY {
+        let x = w.x[a + i]
+        if i == hand.POINTS || !inside(x, lo, hi) { continue }
+        for j in 0u64..BODY {
+            if j == hand.POINTS { continue }
+            let d = w.x[b + j] - x
+            if core.dot(d, d) > LOOK * LOOK { continue }
+            if w.near.len() >= 4000 { return }
+            let reach = (if i < hand.POINTS { GEL } else { ROPE }) + (if j < hand.POINTS { GEL } else { ROPE })
+            w.near.push(Touch { a: (a + i).to_u32(), b: (b + j).to_u32(), reach })
+        }
+    }
+}
+
+fn World.part_touches(mut w: World) {
+    for n in 0u64..w.near.len() {
+        let t = w.near[n]
+        let (a, b) = (t.a.to_u64(), t.b.to_u64())
+        let d = w.x[b] - w.x[a]
+        let l = core.length(d)
+        if l >= t.reach || l < 0.000001 { continue }
+        let push = core.scale(d, 0.5 * (t.reach - l) / l / (w.w[a] + w.w[b]))
+        w.x[a] = w.x[a] - core.scale(push, w.w[a])
+        w.x[b] = w.x[b] + core.scale(push, w.w[b])
+    }
+}
+
+/// Gel that touches gel wants to move with it.
+fn World.calm_touches(mut w: World) {
+    for n in 0u64..w.near.len() {
+        let t = w.near[n]
+        let (a, b) = (t.a.to_u64(), t.b.to_u64())
+        let d = w.x[b] - w.x[a]
+        if core.dot(d, d) > t.reach * t.reach * 1.2 { continue }
+        let s = 0.12 / (w.w[a] + w.w[b])
+        let dv = core.scale(w.v[b] - w.v[a], s)
+        w.v[a] = w.v[a] + core.scale(dv, w.w[a])
+        w.v[b] = w.v[b] - core.scale(dv, w.w[b])
+    }
+}

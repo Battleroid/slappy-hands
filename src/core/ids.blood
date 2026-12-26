@@ -1,0 +1,100 @@
+namespace core
+
+// Numbers that the page and the game share. tools/generate.mjs turns GROUP_NAME into GROUP.NAME for JavaScript.
+
+pub const ABI_VERSION: u32 = 1
+
+pub const SIZE_SEATS: u32 = 4
+/// Points along a cord, from the handle to just before the wrist.
+pub const SIZE_CORD: u32 = 28
+pub const SIZE_BILLS: u32 = 36
+pub const SIZE_ACROSS: u32 = 13
+pub const SIZE_DOWN: u32 = 6
+
+// The input of one seat in one step: 3 words.
+pub const IN_X: u32 = 0
+pub const IN_Z: u32 = 1
+pub const IN_FLAGS: u32 = 2
+pub const IN_WORDS: u32 = 3
+pub const FLAG_HOLD: u32 = 1
+/// A person plays this seat; without it, a bot does.
+pub const FLAG_HUMAN: u32 = 2
+
+pub const VIEW_POINTS: u32 = 0
+pub const VIEW_STATE: u32 = 1
+pub const VIEW_EVENTS: u32 = 2
+
+// The state view, in words. First the match, then a record for each seat, then one for each bill.
+pub const STATE_TICK: u32 = 0
+pub const STATE_PHASE: u32 = 1
+/// Seconds left on the clock, or before the start.
+pub const STATE_CLOCK: u32 = 2
+pub const STATE_WINNER: u32 = 3
+/// The value of the bill being fought over, 0 between bills.
+pub const STATE_VALUE: u32 = 4
+pub const STATE_SEATS: u32 = 8
+pub const SEAT_GRIPX: u32 = 0
+pub const SEAT_GRIPY: u32 = 1
+pub const SEAT_GRIPZ: u32 = 2
+pub const SEAT_MONEY: u32 = 3
+pub const SEAT_STUCK: u32 = 4
+pub const SEAT_HOLDS: u32 = 5
+pub const SEAT_SPEED: u32 = 6
+pub const SEAT_PAY: u32 = 7
+pub const SEAT_WORDS: u32 = 8
+pub const BILL_VALUE: u32 = 0
+pub const BILL_OWNER: u32 = 1
+pub const BILL_LAYER: u32 = 2
+pub const BILL_WORDS: u32 = 4
+
+pub const PHASE_READY: u32 = 0
+pub const PHASE_PLAY: u32 = 1
+pub const PHASE_SUDDEN: u32 = 2
+pub const PHASE_OVER: u32 = 3
+
+// Events: kind, seat, strength (f32), then where (x, y, z as f32) and a number.
+pub const EVENT_WORDS: u32 = 8
+pub const EVENT_CAP: u32 = 64
+pub const EVENT_SLAP: u32 = 1
+pub const EVENT_PEEL: u32 = 2
+pub const EVENT_WHOOSH: u32 = 3
+pub const EVENT_GRAB: u32 = 4
+pub const EVENT_BANK: u32 = 5
+pub const EVENT_STEAL: u32 = 6
+pub const EVENT_DEAL: u32 = 7
+pub const EVENT_WIN: u32 = 8
+pub const EVENT_COUNT: u32 = 9
+pub const EVENT_THROW: u32 = 10
+
+// What can be tuned while the game runs. Defaults are in src/soft/tune.blood.
+pub const TUNE_GEL: u32 = 0
+pub const TUNE_BULK: u32 = 1
+pub const TUNE_MASS: u32 = 2
+pub const TUNE_CORD: u32 = 3
+pub const TUNE_CORDLENGTH: u32 = 4
+pub const TUNE_GRIPPED: u32 = 5
+pub const TUNE_TACK: u32 = 6
+pub const TUNE_SHEAR: u32 = 7
+pub const TUNE_PAPER: u32 = 8
+pub const TUNE_LIFT: u32 = 9
+pub const TUNE_LOW: u32 = 10
+pub const TUNE_AIM: u32 = 11
+pub const TUNE_DAMP: u32 = 12
+pub const TUNE_GRAVITY: u32 = 13
+pub const TUNE_WRIST: u32 = 14
+pub const TUNE_LOSS: u32 = 15
+pub const TUNE_GELLOSS: u32 = 16
+pub const TUNE_COUNT: u32 = 17
+
+pub const SOUND_SLAP: u32 = 0
+pub const SOUND_PEEL: u32 = 1
+pub const SOUND_THROW: u32 = 2
+pub const SOUND_PAPER: u32 = 3
+pub const SOUND_BANK: u32 = 4
+pub const SOUND_STEAL: u32 = 5
+pub const SOUND_DEAL: u32 = 6
+pub const SOUND_WIN: u32 = 7
+pub const SOUND_COUNT: u32 = 8
+pub const SOUND_WHIRL: u32 = 9
+pub const SOUND_GO: u32 = 10
+pub const SOUND_KINDS: u32 = 11

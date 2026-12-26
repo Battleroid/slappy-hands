@@ -1,0 +1,68 @@
+namespace core
+
+pub const PI: f32 = 3.1415927
+pub const TAU: f32 = 6.2831855
+/// One step of the game.
+pub const DT: f32 = 0.016666668
+
+// Meters, seconds, kilograms. Y is up, the table's top is y = 0 and its middle is the origin. A vector is four lanes
+// with the last one always 0, so that a dot product is the sum of all of them.
+
+@inline(always)
+pub fn vec(x: f32, y: f32, z: f32) -> simd<f32, 4> { std.simd.f32x4.from_array([x, y, z, 0.0]) }
+@inline(always)
+pub fn zero() -> simd<f32, 4> { std.simd.f32x4.splat(0.0) }
+@inline(always)
+pub fn all(s: f32) -> simd<f32, 4> { std.simd.f32x4.splat(s) }
+@inline(always)
+pub fn scale(a: simd<f32, 4>, s: f32) -> simd<f32, 4> { a * std.simd.f32x4.splat(s) }
+@inline(always)
+pub fn dot(a: simd<f32, 4>, b: simd<f32, 4>) -> f32 { std.simd.f32x4.reduce_add(a * b) }
+@inline(always)
+pub fn length(a: simd<f32, 4>) -> f32 { std.f32.sqrt(dot(a, a)) }
+@inline(always)
+pub fn xof(a: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(a, 0) }
+@inline(always)
+pub fn yof(a: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(a, 1) }
+@inline(always)
+pub fn zof(a: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(a, 2) }
+@inline(always)
+pub fn cross(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> {
+    let (ax, ay, az) = (xof(a), yof(a), zof(a))
+    let (bx, by, bz) = (xof(b), yof(b), zof(b))
+    vec(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx)
+}
+/// A vector without a direction answers up, so callers never divide by zero.
+@inline(always)
+pub fn unit(a: simd<f32, 4>) -> simd<f32, 4> {
+    let l = length(a)
+    if l < 0.0000001 { vec(0.0, 1.0, 0.0) } else { scale(a, 1.0 / l) }
+}
+/// The same without its height.
+@inline(always)
+pub fn flat(a: simd<f32, 4>) -> simd<f32, 4> { a * vec(1.0, 0.0, 1.0) }
+
+@inline(always)
+pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
+@inline(always)
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+@inline(always)
+pub fn low(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline(always)
+pub fn high(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+/// Turns a vector from a seat's own frame into the table's: seat 0 sits at +Z and looks to -Z, and the others follow
+/// a quarter turn apart.
+pub fn seated(seat: u64, a: simd<f32, 4>) -> simd<f32, 4> {
+    let (x, y, z) = (xof(a), yof(a), zof(a))
+    if seat == 0 { a } else if seat == 1 { vec(z, y, -x) } else if seat == 2 { vec(-x, y, -z) } else { vec(-z, y, x) }
+}
+/// The other way: from the table's frame into a seat's.
+pub fn unseated(seat: u64, a: simd<f32, 4>) -> simd<f32, 4> { seated((4 - seat) % 4, a) }
+
+test "seats are quarter turns and undo themselves" {
+    let a = vec(1.0, 2.0, 3.0)
+    for s in 0u64..4 { assert length(unseated(s, seated(s, a)) - a) < 0.000001 }
+    assert length(seated(1, vec(0.0, 0.0, 1.0)) - vec(1.0, 0.0, 0.0)) < 0.000001
+}
+test "cross is right-handed" { assert length(cross(vec(1.0, 0.0, 0.0), vec(0.0, 1.0, 0.0)) - vec(0.0, 0.0, 1.0)) < 0.000001 }

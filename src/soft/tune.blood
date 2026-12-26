@@ -1,0 +1,22 @@
+namespace soft
+
+/// The numbers that decide how it feels, by the TUNE group. A page may change them; a match online never does.
+pub const DEFAULTS: [f32; 17] = [
+    22000.0 // GEL: how hard the gel resists changing shape, in pascals
+    900000.0 // BULK: how hard it resists changing volume
+    0.034 // MASS of a hand
+    4.0 // CORD: newtons to stretch it by its own length
+    0.36 // CORDLENGTH at rest
+    0.31 // GRIPPED: the part of the cord let out while the hand is swung
+    0.10 // TACK: newtons to lift one stuck point off the table
+    0.16 // SHEAR: newtons to slide it
+    0.16 // PAPER: newtons to lift one off a bill
+    0.30 // LIFT: the handle's height while the button is held
+    0.045 // LOW: and while it isn't
+    0.6 // AIM: how much a throw bends toward a bill, 0 for not at all
+    0.35 // DAMP: air on the gel, per second
+    9.81 // GRAVITY
+    0.05 // WRIST: how far the wrist carries the handle ahead of a swinging hand
+    0.03 // LOSS: seconds over which the cord loses the energy of being stretched
+    0.004 // GELLOSS: the same for the gel
+]

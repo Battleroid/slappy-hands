@@ -1,0 +1,10 @@
+.claude/settings.local.json
+.blood/
+store-main/
+build/
+captures/
+node_modules/
+*.log
+web/slappy.wasm
+web/gen/
+src/gen/

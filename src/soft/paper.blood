@@ -1,0 +1,317 @@
+namespace soft
+
+// Bills: thin sheets that bend, crease and flutter but don't stretch.
+
+@derive(Copy)
+pub struct Bill {
+    pub used: bool = false
+    pub awake: bool = false
+    /// How many bills lie under it, which is how high it rests.
+    pub layer: u32 = 0
+    pub calm: f32 = 0.0
+    /// More for one that lies on somebody's pile, so that it doesn't slide off by itself.
+    pub rough: f32 = 1.0
+    /// The seat whose hand doesn't stick to it, because it lies on that seat's pile; 9 for none.
+    pub spared: u32 = 9
+}
+
+/// Two points of a bill that keep their distance: along the threads, across them, or over a possible fold.
+@derive(Copy)
+pub struct Crease {
+    a: u32
+    b: u32
+    long: f32
+    kind: u32
+}
+const THREAD: u32 = 0
+const SLANT: u32 = 1
+const FOLD: u32 = 2
+
+const THICK: f32 = 0.0007
+/// Heavier than real money (1 g), so that the gel's far heavier points can work with it.
+const HEAVY: f32 = 0.003
+
+fn World.cut_paper(mut w: World) {
+    let (dx, dz) = (WIDE / (ACROSS - 1).to_f32(), TALL / (DOWN - 1).to_f32())
+    for j in 0u64..DOWN {
+        for i in 0u64..ACROSS {
+            let at = j * ACROSS + i
+            if i + 1 < ACROSS { w.paper.push(Crease { a: at.to_u32(), b: (at + 1).to_u32(), long: dx, kind: THREAD }) }
+            if j + 1 < DOWN { w.paper.push(Crease { a: at.to_u32(), b: (at + ACROSS).to_u32(), long: dz, kind: THREAD }) }
+            if i + 1 < ACROSS && j + 1 < DOWN {
+                let l = std.f32.sqrt(dx * dx + dz * dz)
+                w.paper.push(Crease { a: at.to_u32(), b: (at + ACROSS + 1).to_u32(), long: l, kind: SLANT })
+                w.paper.push(Crease { a: (at + 1).to_u32(), b: (at + ACROSS).to_u32(), long: l, kind: SLANT })
+            }
+            if i + 2 < ACROSS { w.paper.push(Crease { a: at.to_u32(), b: (at + 2).to_u32(), long: dx * 2.0, kind: FOLD }) }
+            if j + 2 < DOWN { w.paper.push(Crease { a: at.to_u32(), b: (at + ACROSS * 2).to_u32(), long: dz * 2.0, kind: FOLD }) }
+        }
+    }
+    for _ in 0u64..BILLS {
+        w.bills.push(Bill {})
+        for c in w.paper { w.folds.push(c.long) }
+    }
+}
+
+/// A bill appears at `at`, turned by `angle`, and falls.
+pub fn World.drop_bill(mut w: World, bill: u64, at: simd<f32, 4>, angle: f32) {
+    let first = PAPERS + bill * PAPER
+    let (s, c) = std.f32.sin_cos(angle)
+    let tilt = w.noise.range(-0.25, 0.25)
+    for j in 0u64..DOWN {
+        for i in 0u64..ACROSS {
+            let x = (i.to_f32() / (ACROSS - 1).to_f32() - 0.5) * WIDE
+            let z = (j.to_f32() / (DOWN - 1).to_f32() - 0.5) * TALL
+            let n = first + j * ACROSS + i
+            // A used bill is never quite flat.
+            let wave = 0.0015 * std.f32.sin(x * 50.0 + angle * 3.0) + x * tilt
+            w.x[n] = at + core.vec(x * c - z * s, wave, x * s + z * c)
+            w.from[n] = w.x[n]
+            w.v[n] = core.zero()
+            w.w[n] = PAPER.to_f32() / HEAVY
+        }
+    }
+    let n = w.paper.len()
+    for k in 0u64..n { w.folds[bill * n + k] = w.paper[k].long }
+    w.bills[bill] = Bill { used: true, awake: true }
+}
+
+pub fn World.remove_bill(mut w: World, bill: u64) {
+    w.let_go(bill, .None)
+    w.bills[bill] = Bill {}
+}
+
+pub fn World.bill_at(w: World, bill: u64) -> simd<f32, 4> {
+    let sum = core.zero()
+    for i in 0u64..PAPER { sum = sum + w.x[PAPERS + bill * PAPER + i] }
+    core.scale(sum, 1.0 / PAPER.to_f32())
+}
+
+fn World.wake(mut w: World, bill: u64) {
+    let b = w.bills[bill]
+    b.awake = true
+    b.calm = 0.0
+    w.bills[bill] = b
+}
+
+/// Which way the paper faces at a point.
+fn World.facing(w: World, first: u64, i: u64) -> simd<f32, 4> {
+    let (c, r) = (i % ACROSS, i / ACROSS)
+    let (l, h) = (if c > 0 { i - 1 } else { i }, if c + 1 < ACROSS { i + 1 } else { i })
+    let (t, b) = (if r > 0 { i - ACROSS } else { i }, if r + 1 < DOWN { i + ACROSS } else { i })
+    core.unit(core.cross(w.x[first + b] - w.x[first + t], w.x[first + h] - w.x[first + l]))
+}
+
+/// Once a step: which bill lies on which, and which can sleep.
+fn World.settle_paper(mut w: World) {
+    for b in 0u64..BILLS {
+        let bill = w.bills[b]
+        if !bill.used || !bill.awake { continue }
+        let first = PAPERS + b * PAPER
+        let fastest: f32 = 0.0
+        let lowest: f32 = 9.0
+        for i in first..first + PAPER {
+            fastest = core.high(fastest, core.dot(w.v[i], w.v[i]))
+            lowest = core.low(lowest, core.yof(w.x[i]))
+        }
+        bill.calm = if fastest < 0.0009 { bill.calm + core.DT } else { 0.0 }
+        let held = false
+        for k in w.bonds { if k.kind == 2 && k.bill.to_u64() == b { held = true } }
+        if held {
+            bill.calm = 0.0
+        }
+        // It lies on every bill that was already lying where it comes down.
+        let layer: u32 = 0
+        if !held || lowest < 0.01 {
+            let at = w.bill_at(b)
+            for o in 0u64..BILLS {
+                let other = w.bills[o]
+                if o == b || !other.used || other.awake && (other.layer > bill.layer || other.layer == bill.layer && o > b) { continue }
+                let d = core.flat(w.bill_at(o) - at)
+                if core.length(d) < 0.075 && other.layer + 1 > layer { layer = other.layer + 1 }
+            }
+        }
+        bill.layer = layer
+        if bill.calm > 0.5 {
+            bill.awake = false
+            for i in first..first + PAPER { w.v[i] = core.zero() }
+        }
+        w.bills[b] = bill
+    }
+}
+
+/// Wakes what lay on a bill that is gone, so that it comes down.
+pub fn World.wake_around(mut w: World, at: simd<f32, 4>) {
+    for b in 0u64..BILLS {
+        if w.bills[b].used && !w.bills[b].awake && core.length(core.flat(w.bill_at(b) - at)) < 0.16 { w.wake(b) }
+    }
+}
+
+/// Once a step: hands that have come down on a bill stick to the topmost one under each point.
+fn World.find_paper(mut w: World) {
+    for s in 0u64..SEATS {
+        if !w.grips[s].taken { continue }
+        let first = s * BODY
+        let lo = w.x[first]
+        let hi = lo
+        for i in first..first + hand.POINTS {
+            lo = std.simd.f32x4.min(lo, w.x[i])
+            hi = std.simd.f32x4.max(hi, w.x[i])
+        }
+        for b in 0u64..BILLS {
+            if !w.bills[b].used || w.bills[b].spared == s.to_u32() { continue }
+            let mid = w.bill_at(b)
+            let r: f32 = 0.09
+            if core.xof(mid) + r < core.xof(lo) || core.xof(mid) - r > core.xof(hi) || core.zof(mid) + r < core.zof(lo) || core.zof(mid) - r > core.zof(hi) || core.yof(mid) + r < core.yof(lo) || core.yof(mid) - r > core.yof(hi) { continue }
+            w.meet(s, b)
+        }
+    }
+}
+
+fn World.meet(mut w: World, seat: u64, bill: u64) {
+    let paper = PAPERS + bill * PAPER
+    let layer = w.bills[bill].layer
+    let fresh = false
+    let had = w.grabbed(seat, bill)
+    for i in 0u64..hand.POINTS {
+        let k = seat * hand.POINTS + i
+        let b = w.bonds[k]
+        if b.rest > 0.0 || b.kind == 2 && (b.bill.to_u64() == bill || w.bills[b.bill.to_u64()].layer >= layer) { continue }
+        let x = w.x[seat * BODY + i]
+        let best: u64 = 0
+        let least: f32 = 0.0004
+        for j in 0u64..PAPER {
+            let d = w.x[paper + j] - x
+            let l = core.dot(d, d)
+            if l < least {
+                least = l
+                best = j
+            }
+        }
+        if least >= 0.0004 { continue }
+        // The square of the grid it is over, and which half of that square.
+        let (c, r) = (best % ACROSS, best / ACROSS)
+        let o = w.x[paper + best]
+        let right = if c + 1 < ACROSS { w.x[paper + best + 1] - o } else { o - w.x[paper + best - 1] }
+        let down = if r + 1 < DOWN { w.x[paper + best + ACROSS] - o } else { o - w.x[paper + best - ACROSS] }
+        let d = x - o
+        let (u, v) = (core.dot(d, right), core.dot(d, down))
+        let edge: f32 = 0.00001
+        if c == 0 && u < -edge || c + 1 == ACROSS && u > edge || r == 0 && v < -edge || r + 1 == DOWN && v > edge { continue }
+        let cc = if c == 0 || u >= 0.0 && c + 1 < ACROSS { best + 1 } else { best - 1 }
+        let rr = if r == 0 || v >= 0.0 && r + 1 < DOWN { best + ACROSS } else { best - ACROSS }
+        let (e, f) = (w.x[paper + cc] - o, w.x[paper + rr] - o)
+        let n = core.unit(core.cross(e, f))
+        let height = core.dot(d, n)
+        // On the table a hand always comes from above, however crumpled the bill is.
+        let lies = core.yof(o) < 0.006
+        if std.f32.abs(height) > (if lies { 0.0030 } else { 0.0045 }) { continue }
+        let side = if lies { if core.yof(n) >= 0.0 { 1.0 } else { -1.0 } } else if height >= 0.0 { 1.0 } else { -1.0 }
+        let wb = core.clamp(core.dot(d, e) / core.high(core.dot(e, e), 0.0000001), 0.0, 1.0)
+        let wc = core.clamp(core.dot(d, f) / core.high(core.dot(f, f), 0.0000001), 0.0, 1.0 - wb)
+        w.bonds[k] = Bond {
+            kind: 2
+            strength: core.clamp(0.45 + b.hit * 0.25, 0.45, 1.0)
+            hit: b.hit
+            at: x
+            bill: bill.to_u32()
+            a: (paper + best).to_u32()
+            b: (paper + cc).to_u32()
+            c: (paper + rr).to_u32()
+            wa: 1.0 - wb - wc
+            wb
+            wc
+            side
+        }
+        fresh = true
+    }
+    if fresh {
+        w.wake(bill)
+        if had == 0 { w.tell(core.EVENT_GRAB, seat, w.grips[seat].pace, w.bill_at(bill), bill.to_u32()) }
+    }
+}
+
+fn World.move_paper(mut w: World, g: simd<f32, 4>) {
+    let links = w.paper.len()
+    let loose = 1.0 / (H * H)
+    for b in 0u64..BILLS {
+        if !w.bills[b].used || !w.bills[b].awake { continue }
+        let first = PAPERS + b * PAPER
+        for i in 0u64..PAPER {
+            let n = first + i
+            let x = w.x[n]
+            let v = w.v[n] + g
+            // Air stops paper that moves flat side first, and hardly any that moves edge first.
+            if core.yof(x) > 0.004 {
+                let face = w.facing(first, i)
+                v = v - core.scale(face, core.dot(v, face) * 0.016) - core.scale(v, 0.0007)
+            }
+            w.from[n] = x
+            w.v[n] = v
+            w.x[n] = x + core.scale(v, H)
+        }
+        for k in 0u64..links {
+            let c = w.paper[k]
+            let (i, j) = (first + c.a.to_u64(), first + c.b.to_u64())
+            let d = w.x[j] - w.x[i]
+            let l = core.high(core.length(d), 0.000001)
+            let long = c.long
+            let give: f32 = 0.0
+            if c.kind == SLANT {
+                give = loose * 0.00002
+            } else if c.kind == FOLD {
+                long = w.folds[b * links + k]
+                if l > long { continue }
+                give = loose * 0.05
+                // Folded hard, it stays a little folded.
+                if l < long * 0.75 { w.folds[b * links + k] = core.high(long - (long * 0.75 - l) * 0.004, c.long * 0.6) }
+            }
+            let (wi, wj) = (w.w[i], w.w[j])
+            let p = core.scale(d, (l - long) / l / (wi + wj + give))
+            w.x[i] = w.x[i] + core.scale(p, wi)
+            w.x[j] = w.x[j] - core.scale(p, wj)
+        }
+    }
+}
+
+/// Bills on the table or on each other, with friction.
+fn World.press_paper(mut w: World) {
+    for b in 0u64..BILLS {
+        let bill = w.bills[b]
+        if !bill.used || !bill.awake { continue }
+        let floor = 0.0004 + bill.layer.to_f32() * THICK
+        let first = PAPERS + b * PAPER
+        for n in first..first + PAPER {
+            let x = w.x[n]
+            let y = core.yof(x)
+            if y >= floor || !over_table(x, w.from[n]) { continue }
+            let slid = core.flat(x - w.from[n])
+            let l = core.length(slid)
+            let grab = if l > 0.0000001 { core.low(1.0, (0.35 * (floor - y) + 0.0000012) * bill.rough / l) } else { 1.0 }
+            // A bill whose layer has just changed comes up gently instead of jumping.
+            let rise = core.low(floor - y, 0.0003 + core.high(-y, 0.0))
+            w.x[n] = x + core.vec(0.0, rise, 0.0) - core.scale(slid, grab)
+        }
+    }
+}
+
+fn World.calm_paper(mut w: World) {
+    let back = 1.0 / H
+    for b in 0u64..BILLS {
+        if !w.bills[b].used || !w.bills[b].awake { continue }
+        let first = PAPERS + b * PAPER
+        for n in first..first + PAPER {
+            let v = core.scale(w.x[n] - w.from[n], back)
+            // Coming out of the table must not throw it up.
+            w.v[n] = if core.yof(w.x[n]) < 0.02 && core.yof(v) > 0.3 && core.yof(w.from[n]) < 0.0004 { core.flat(v) } else { v }
+        }
+    }
+}
+
+/// Pushes a bill over the table without giving it any speed.
+pub fn World.shift_bill(mut w: World, bill: u64, by: simd<f32, 4>) {
+    for i in PAPERS + bill * PAPER..PAPERS + bill * PAPER + PAPER {
+        w.x[i] = w.x[i] + by
+        w.from[i] = w.from[i] + by
+    }
+}

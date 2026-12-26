@@ -1,0 +1,137 @@
+namespace bot
+
+// A bot sees the table and moves the same mouse and button that a person has. It is good at timing or bad at it, by
+// its level; it has no other advantage.
+
+const REST: u32 = 0
+const WHIRL: u32 = 1
+const WATCH: u32 = 2
+const PULL: u32 = 3
+const PEEL: u32 = 4
+
+/// A bill, as a bot sees it.
+@derive(Copy)
+pub struct Sight {
+    pub value: u32 = 0
+    pub owner: u32 = 9
+    pub layer: u32 = 0
+    pub mine: bool = false
+    pub at: simd<f32, 4>
+}
+
+@derive(Copy)
+pub struct Mind {
+    pub level: u32 = 1
+    pub dice: core.Rng
+    doing: u32 = 0
+    /// Seconds of it, and how long it means to go on.
+    since: f32 = 0.0
+    until: f32 = 0.6
+    /// Where in the circle the mouse is, which way around, and how fast and wide.
+    angle: f32 = 0.0
+    way: f32 = 1.0
+    rate: f32 = 2.4
+    wide: f32 = 0.06
+    /// What it is after, and how far off it aims.
+    target: u64 = 99
+    pub aim: simd<f32, 4>
+    x: f32 = 0.0
+    z: f32 = 0.42
+}
+
+fn Mind.go(mut m: Mind, doing: u32, until: f32) {
+    m.doing = doing
+    m.since = 0.0
+    m.until = until
+}
+
+/// The bill most worth having: the open one, or what lies on top of a rich neighbor's pile.
+fn Mind.choose(mut m: Mind, bills: [Sight], seat: u64) -> u64 {
+    let best: u64 = 99
+    let most: f32 = 0.0
+    for b in 0u64..bills.len() {
+        let s = bills[b]
+        if s.value == 0 || s.mine { continue }
+        let p = core.unseated(seat, s.at)
+        let far = core.length(core.flat(p) - core.vec(0.0, 0.0, 0.42))
+        if far > 0.80 { continue }
+        let worth = s.value.to_f32() * (if s.owner == 9 { 1.6 } else { 0.55 }) * m.dice.range(0.5, 1.5) / (0.35 + far)
+        // Only the top of a pile can be had.
+        let covered = false
+        for o in bills { if o.value > 0 && o.owner == s.owner && s.owner != 9 && o.layer > s.layer { covered = true } }
+        if !covered && worth > most {
+            most = worth
+            best = b
+        }
+    }
+    best
+}
+
+/// Where the mouse goes and whether the button is down.
+pub fn Mind.think(mut m: Mind, w: soft.World, bills: [Sight; 36], seat: u64) -> (f32, f32, bool) {
+    m.since += core.DT
+    let grip = w.grips[seat]
+    let skill = m.level.to_f32() * 0.5
+    let hold = false
+    let (gx, gz) = (m.x, m.z)
+    if m.doing == REST {
+        gx = 0.0
+        gz = 0.42
+        hold = grip.stuck > 0
+        if m.since > m.until {
+            m.target = m.choose(bills, seat)
+            if m.target < 99 {
+                m.way = if m.dice.chance(0.5) { 1.0 } else { -1.0 }
+                m.rate = m.dice.range(2.2, 2.9)
+                m.wide = m.dice.range(0.05, 0.07)
+                let off = core.mix(0.075, 0.015, skill)
+                m.aim = core.vec(m.dice.range(-off, off), 0.0, m.dice.range(-off, off))
+                m.go(WHIRL, 5.0)
+            } else {
+                m.go(REST, 0.3)
+            }
+        }
+    } else if m.doing == WHIRL {
+        hold = true
+        let up = core.low(1.0, 0.3 + m.since * 0.9)
+        m.angle += m.way * m.rate * core.TAU * core.DT * up
+        if m.angle > core.TAU { m.angle -= core.TAU }
+        if m.angle < 0.0 { m.angle += core.TAU }
+        let (s, c) = std.f32.sin_cos(m.angle)
+        let b = bills[m.target % 36]
+        let goal = core.unseated(seat, b.at)
+        // It leans toward what it is after.
+        let lean = core.clamp(core.xof(goal) * 0.4, -0.12, 0.12)
+        let near = core.clamp(0.42 - (core.length(core.flat(goal) - core.vec(0.0, 0.0, 0.42)) - 0.42) * 0.7, 0.24, 0.46)
+        gx = lean + s * m.wide
+        gz = near + c * m.wide
+        if b.value == 0 || b.mine || m.since > m.until {
+            m.go(REST, 0.2)
+        } else if m.since > core.mix(1.1, 0.7, skill) {
+            let (to, _) = w.landing(seat)
+            let miss = core.length(core.unseated(seat, to) - core.flat(goal) - m.aim)
+            if miss < core.mix(0.075, 0.05, skill) + m.since * 0.008 {
+                hold = false
+                m.go(WATCH, core.mix(0.75, 0.42, skill))
+            }
+        }
+    } else if m.doing == WATCH {
+        gx = 0.0
+        gz = 0.36
+        if m.since > m.until {
+            if grip.holds > 3 { m.go(PULL, 4.0) } else { m.go(PEEL, 0.5) }
+        }
+    } else if m.doing == PULL {
+        gx = core.clamp(m.x * 0.98, -0.3, 0.3)
+        gz = core.low(0.72, m.z + core.mix(0.005, 0.009, skill))
+        if grip.holds == 0 || m.since > m.until { m.go(PEEL, m.dice.range(0.2, 0.5)) }
+    } else {
+        hold = true
+        gx = 0.0
+        gz = 0.44
+        if m.since > m.until && grip.stuck + grip.holds < 6 || m.since > 2.5 { m.go(REST, m.dice.range(0.0, core.mix(0.9, 0.15, skill))) }
+    }
+    m.x = gx
+    m.z = gz
+    (gx, gz, hold)
+}

@@ -1,0 +1,8 @@
+/// Slappy: the physics, rules and bots as one WebAssembly module without imports. Exports: `src/abi.blood`.
+Package {
+    name: "slappy"
+    src: "src"
+    toolchain: "0.0.23"
+    caps: []
+    ffi: Ffi { symbols: ["sl_*"] }
+}

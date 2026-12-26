@@ -1,0 +1,142 @@
+namespace soft
+
+// Stickiness. A point of the gel that is pressed on something gets a bond: a short spring that lets go once it is
+// drawn out too far. A lifted hand loses its bonds one by one from the edge, which takes little force; pulled
+// sideways it must fight all of them at once. Nothing else makes a hand stick, peel or snap loose.
+
+/// How far a bond draws out before it lets go, off a surface and along it.
+const DRAWN: f32 = 0.0035
+const SLID: f32 = 0.0025
+/// Slid this far over a bill, it holds on to another spot.
+const LOST: f32 = 0.009
+/// The most an aged bond gains over a fresh one, and how fast.
+const FRESH: f32 = 0.35
+const AGES: f32 = 0.9
+/// What is left of a bond that has been pulled sideways for long.
+const TIRED: f32 = 0.04
+
+/// Table and bills against every point of one hand.
+fn World.stick(mut w: World, seat: u64) {
+    let first = seat * BODY
+    let off = w.tune[core.TUNE_TACK.to_u64()] / DRAWN
+    let along = w.tune[core.TUNE_SHEAR.to_u64()] / SLID
+    let paper = w.tune[core.TUNE_PAPER.to_u64()] / DRAWN
+    let hh = 1.0 / (H * H)
+    for i in 0u64..hand.POINTS {
+        let at = first + i
+        let b = w.bonds[seat * hand.POINTS + i]
+        let x = w.x[at]
+        let y = core.yof(x)
+        if b.kind == 0 && y > SKIN && b.rest <= 0.0 {
+            // In the air: remember only how hard it was hit last, for a while.
+            if b.hit > 0.0 {
+                b.hit = core.high(b.hit - H * 20.0, 0.0)
+                w.bonds[seat * hand.POINTS + i] = b
+            }
+            continue
+        }
+        if b.rest > 0.0 { b.rest -= H }
+        if b.kind == 2 {
+            w.hold_paper(at, mut b, paper, hh)
+        } else {
+            let on = over_table(x, w.from[at])
+            if !on { x = beside_table(x, w.from[at]) }
+            if y < SKIN && on {
+                let into = -core.yof(w.v[at])
+                b.hit = core.high(b.hit, into)
+                x = x + core.vec(0.0, SKIN - y, 0.0)
+                if b.kind == 0 && b.rest <= 0.0 {
+                    b.kind = 1
+                    b.at = x
+                    b.strength = core.clamp(FRESH + into * 0.25, FRESH, 1.0)
+                }
+            }
+            if b.kind == 1 {
+                let d = x - b.at
+                let up = core.high(core.yof(d), 0.0)
+                let flat = core.flat(d)
+                let side = core.length(flat)
+                if up > DRAWN || !on {
+                    b.kind = 0
+                    b.rest = 0.06
+                } else {
+                    let m = w.w[at]
+                    let lift = m / (m + hh / (off * b.strength))
+                    let slip = m / (m + hh / (along * b.strength))
+                    x = x - core.vec(0.0, up * lift, 0.0) - core.scale(flat, slip)
+                    // Too much sideways and it creeps along, a little weaker.
+                    if side > SLID {
+                        b.at = b.at + core.scale(flat, 1.0 - SLID / side)
+                        b.strength = core.high(b.strength - H * 2.0, TIRED)
+                    } else if side > SLID * 0.08 {
+                        // A steady pull wears the hold down: gel flows.
+                        b.strength = core.high(b.strength - H * (0.3 + 2.0 * side / SLID), TIRED)
+                    } else {
+                        b.strength = core.low(b.strength + H * AGES, 1.0)
+                    }
+                }
+            }
+            w.x[at] = x
+        }
+        w.bonds[seat * hand.POINTS + i] = b
+    }
+}
+
+/// A point of a hand on a bill: both are pulled together, shared by their mass.
+fn World.hold_paper(mut w: World, at: u64, mut b: Bond, paper: f32, hh: f32) {
+    let (a, c, d) = (b.a.to_u64(), b.b.to_u64(), b.c.to_u64())
+    let (xa, xc, xd) = (w.x[a], w.x[c], w.x[d])
+    let n = core.unit(core.cross(xc - xa, xd - xa))
+    let spot = core.scale(xa, b.wa) + core.scale(xc, b.wb) + core.scale(xd, b.wc)
+    let apart = w.x[at] - spot - core.scale(n, b.side * SKIN)
+    let off = core.dot(apart, n) * b.side
+    let flat = apart - core.scale(n, off * b.side)
+    let slid = core.length(flat)
+    if off > DRAWN || slid > LOST {
+        b.kind = 0
+        // Slid too far, it sticks again at once, where it is by then.
+        b.rest = if off > DRAWN { 0.05 } else { 0.0 }
+        return
+    }
+    // Along the paper it gives way at a steady force, which is what stops a hand that lands at speed.
+    if slid > SLID { apart = apart - core.scale(flat, 1.0 - SLID / slid) }
+    let m = w.w[at]
+    let p = w.w[a] * b.wa * b.wa + w.w[c] * b.wb * b.wb + w.w[d] * b.wc * b.wc
+    // Pushing into the paper is met hard, pulling away only as hard as it sticks.
+    let give = if off < 0.0 { 0.0 } else { hh / (paper * b.strength) }
+    let s = 1.0 / (m + p + give)
+    w.x[at] = w.x[at] - core.scale(apart, s * m)
+    w.x[a] = xa + core.scale(apart, s * w.w[a] * b.wa)
+    w.x[c] = xc + core.scale(apart, s * w.w[c] * b.wb)
+    w.x[d] = xd + core.scale(apart, s * w.w[d] * b.wc)
+    b.strength = core.low(b.strength + H * AGES, 1.0)
+}
+
+/// Lets go of a bill everywhere, or of all of a seat's bonds on it.
+pub fn World.let_go(mut w: World, bill: u64, seat: Option<u64>) {
+    for i in 0u64..w.bonds.len() {
+        if let_it(w.bonds[i], bill, seat, i / hand.POINTS) {
+            let b = w.bonds[i]
+            b.kind = 0
+            b.rest = 0.25
+            w.bonds[i] = b
+        }
+    }
+}
+priv fn let_it(b: Bond, bill: u64, seat: Option<u64>, of: u64) -> bool {
+    if b.kind != 2 || b.bill.to_u64() != bill { return false }
+    match seat {
+        .Some(s) => s == of
+        .None => true
+    }
+}
+
+/// Points of a seat's hand on a bill.
+pub fn World.grabbed(w: World, seat: u64, bill: u64) -> u32 {
+    let n: u32 = 0
+    for i in 0u64..hand.POINTS {
+        let b = w.bonds[seat * hand.POINTS + i]
+        if b.kind == 2 && b.bill.to_u64() == bill { n += 1 }
+    }
+    n
+}

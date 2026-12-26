@@ -1,0 +1,9 @@
+services:
+  slappy:
+    build: .
+    image: slappy-hands
+    init: true
+    restart: unless-stopped
+    ports: ["${PORT:-8080}:8080"]
+    environment:
+      ICE_SERVERS: ${ICE_SERVERS:-[]}

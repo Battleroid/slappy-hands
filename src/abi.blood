@@ -1,0 +1,95 @@
+namespace abi
+
+// Every export of the module, and nothing else. A run is a `Game` in the module's memory; the page holds its handle.
+
+@export("sl_version")
+pub fn sl_version() -> u32 { core.ABI_VERSION }
+
+/// Starts a match. `seats` has a bit for each seat played, `level` is that of the bots, `seconds` 0 the usual length.
+@export("sl_new")
+pub fn sl_new(seed: u32, seats: u32, level: u32, seconds: f32) -> u64 {
+    std.hot.box_new<game.Game>(game.Game.new(seed.to_u64(), seats, level, seconds))
+}
+
+/// Advances 1/60 s. `input` has IN_WORDS words for each of the four seats. Returns the tick, or 0 if it was refused.
+@export("sl_step")
+pub fn sl_step(run: u64, input: [u32]) -> u32 {
+    if input.len() < (core.IN_WORDS * core.SIZE_SEATS).to_u64() { return 0 }
+    std.hot.with_box_mut<game.Game, u32>(run) { g =>
+        g.step(input)
+        g.tick
+    }
+}
+
+/// Every point as x, y, z and how firmly it is stuck (0 to 1, for a point of a hand; over 1 on a bill).
+@export("sl_points")
+pub fn sl_points(run: u64, mut to: [f32]) -> u32 {
+    if to.len() < soft.ALL * 4 { return 0 }
+    let g = std.hot.box_take<game.Game>(run)
+    defer { std.hot.box_put<game.Game>(run, move g) }
+    for i in 0u64..soft.ALL { std.simd.f32x4.store_slice(g.world.x[i], mut to, i * 4) }
+    for s in 0u64..soft.SEATS {
+        for i in 0u64..hand.POINTS {
+            let b = g.world.bonds[s * hand.POINTS + i]
+            to[(s * soft.BODY + i) * 4 + 3] = if b.kind == 0 { 0.0 } else { b.strength + (if b.kind == 2 { 1.0 } else { 0.0 }) }
+        }
+    }
+    soft.ALL.to_u32()
+}
+
+/// The match, by the STATE, SEAT and BILL groups. Returns the words written.
+@export("sl_state")
+pub fn sl_state(run: u64, mut to: [u32]) -> u32 {
+    let g = std.hot.box_take<game.Game>(run)
+    defer { std.hot.box_put<game.Game>(run, move g) }
+    g.show(mut to)
+}
+
+/// What happened in the last step. Returns how many events.
+@export("sl_events")
+pub fn sl_events(run: u64, mut to: [u32]) -> u32 {
+    let g = std.hot.box_take<game.Game>(run)
+    defer { std.hot.box_put<game.Game>(run, move g) }
+    let n = g.world.events.len()
+    if to.len() < n { return 0 }
+    for i in 0u64..n { to[i] = g.world.events[i] }
+    (n / core.EVENT_WORDS.to_u64()).to_u32()
+}
+
+@export("sl_hash")
+pub fn sl_hash(run: u64) -> u32 { std.hot.with_box<game.Game, u32>(run) { g => g.hash() } }
+
+@export("sl_drop")
+pub fn sl_drop(run: u64) { std.hot.box_drop<game.Game>(run) }
+
+/// How it feels, by the TUNE group. For trying things out alone.
+@export("sl_tune")
+pub fn sl_tune(run: u64, which: u32, to: f32) {
+    if which >= core.TUNE_COUNT { return }
+    std.hot.with_box_mut<game.Game, ()>(run) { g => g.world.tune[which.to_u64()] = to }
+}
+@export("sl_tuned")
+pub fn sl_tuned(which: u32) -> f32 { if which < core.TUNE_COUNT { soft.DEFAULTS[which.to_u64()] } else { 0.0 } }
+
+/// Where a seat's hand would come down now, for tests.
+@export("sl_landing")
+pub fn sl_landing(run: u64, seat: u32, axis: u32) -> f32 {
+    std.hot.with_box<game.Game, f32>(run) { g =>
+        let (to, _) = g.world.landing((seat % 4).to_u64())
+        if axis == 0 { core.xof(to) } else { core.zof(to) }
+    }
+}
+
+/// Leaves only one seat's hand and cord moving. A guest's page runs a copy like this ahead of the match, to show its
+/// own hand without waiting for the network.
+@export("sl_solo")
+pub fn sl_solo(run: u64, seat: u32) {
+    std.hot.with_box_mut<game.Game, ()>(run) { g => g.solo((seat % 4).to_u64()) }
+}
+
+/// Samples in a sound of the SOUND group, 0 when there is none. Needs no run.
+@export("sl_sound_length")
+pub fn sl_sound_length(id: u32) -> u32 { synth.length(id) }
+/// Makes a sound. `to` is `sl_sound_length(id)` long.
+@export("sl_sound")
+pub fn sl_sound(id: u32, mut to: [f32]) { synth.render(id, mut to) }

@@ -1,0 +1,88 @@
+namespace game
+
+fn quiet() -> [u32; 12] { [0; 12] }
+
+/// Plays on until the match is over or `steps` have gone, and answers whether the money was always right.
+fn play(mut g: Game, steps: u32) -> bool {
+    let input = quiet()
+    let right = true
+    for _ in 0u32..steps {
+        if g.phase == core.PHASE_OVER { break }
+        g.step(input)
+        let out: u32 = 0
+        for i in 0u64..g.dealt { out += WORTH[i] }
+        let there: u32 = 0
+        for b in 0u64..soft.BILLS { if g.world.bills[b].used { there += g.notes[b].value } }
+        let had: u32 = 0
+        for m in g.money { had += m }
+        if there != out || had > out { right = false }
+    }
+    right
+}
+
+test "money is never made or lost" (seed: u64) {
+    let g = Game.new(seed, 15, 2, 0.0)
+    assert play(mut g, 900)
+}
+
+test "the same seed plays the same match, another seed another" {
+    let a = Game.new(11, 15, 1, 0.0)
+    let b = Game.new(11, 15, 1, 0.0)
+    let c = Game.new(12, 15, 1, 0.0)
+    let _ = play(mut a, 600)
+    let _ = play(mut b, 600)
+    let _ = play(mut c, 600)
+    assert a.hash() == b.hash()
+    assert a.hash() != c.hash()
+}
+
+test "a bill in a zone is banked, and dragged out of it is nobody's" {
+    let g = Game.new(3, 1, 0, 0.0)
+    g.phase = core.PHASE_PLAY
+    g.clock = 100.0
+    g.notes[0] = Note { value: 5 }
+    g.dealt = 1
+    let spot = core.vec(-0.10, 0.02, 0.33)
+    g.world.drop_bill(0, spot, 0.0)
+    // The seat's own hand waits elsewhere.
+    let still = quiet()
+    still[0] = std.f32.to_bits(0.35)
+    still[1] = std.f32.to_bits(0.42)
+    still[2] = core.FLAG_HUMAN
+    for _ in 0u32..60 { g.step(still) }
+    assert g.money[0] == 5 && g.notes[0].owner == 0
+    g.world.shift_bill(0, core.vec(0.0, 0.0, -0.3))
+    g.step(still)
+    assert g.money[0] == 0 && g.notes[0].owner == NOBODY
+}
+
+test "time runs out, and a tie goes on until somebody is ahead" {
+    let g = Game.new(4, 15, 1, 0.5)
+    let input = quiet()
+    for _ in 0u32..220 { g.step(input) }
+    assert g.phase == core.PHASE_SUDDEN
+    let _ = play(mut g, 6000)
+    assert g.phase == core.PHASE_OVER
+    assert g.money[g.winner.to_u64()] > 0
+}
+
+test "a hundred wins at once" {
+    let g = Game.new(5, 3, 1, 0.0)
+    g.phase = core.PHASE_PLAY
+    g.clock = 100.0
+    g.dealt = soft.BILLS
+    for b in 0u64..2 {
+        g.world.drop_bill(b, core.vec(0.3, 0.01, 0.1), 0.0)
+        g.notes[b] = Note { value: 50, owner: 1 }
+    }
+    g.judge()
+    assert g.phase == core.PHASE_OVER && g.winner == 1
+}
+
+test "zones don't overlap, and end at the lap" {
+    let (a, _) = zone_of(core.vec(0.0, 0.0, 0.3))
+    let (b, lap) = zone_of(core.vec(0.45, 0.0, 0.0))
+    let (c, _) = zone_of(core.vec(0.0, 0.0, 0.0))
+    let (d, _) = zone_of(core.vec(0.3, 0.0, 0.3))
+    assert a == 0 && b == 1 && lap && c == NOBODY && d == NOBODY
+}

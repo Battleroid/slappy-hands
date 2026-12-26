@@ -1,0 +1,94 @@
+namespace soft
+
+fn alone(seed: u64) -> World {
+    let w = World.new(seed)
+    let g = w.grips[0]
+    g.taken = true
+    w.grips[0] = g
+    w
+}
+fn run(mut w: World, steps: u32, x: f32, z: f32, hold: bool) {
+    for _ in 0u32..steps {
+        w.command(0, x, z, hold)
+        w.step()
+        w.events.clear()
+    }
+}
+/// Whirls the hand around for `steps`, and answers how fast it got and how far its volume and cord strayed.
+fn whirl(mut w: World, steps: u32) -> (f32, f32, f32) {
+    let still = w.volume(0)
+    let fastest: f32 = 0.0
+    let off: f32 = 0.0
+    let longest: f32 = 0.0
+    for i in 0u32..steps {
+        let t = i.to_f32() * core.DT
+        let (s, c) = std.f32.sin_cos(t * core.TAU * 2.4)
+        w.command(0, s * 0.06, 0.42 + c * 0.06, true)
+        w.step()
+        w.events.clear()
+        fastest = core.high(fastest, w.grips[0].pace)
+        off = core.high(off, std.f32.abs(w.volume(0) / still - 1.0))
+        longest = core.high(longest, w.reach(0))
+    }
+    (fastest, off, longest)
+}
+
+test "a hand left alone comes to rest, whole and stuck to the table" {
+    let w = alone(1)
+    let still = w.volume(0)
+    run(mut w, 180, 0.0, 0.42, false)
+    assert w.grips[0].pace < 0.02
+    assert w.grips[0].stuck > 30
+    assert std.f32.abs(w.volume(0) / still - 1.0) < 0.05
+}
+
+test "circles of the mouse whirl the hand up, and the gel keeps its volume" {
+    let w = alone(2)
+    let (fastest, off, longest) = whirl(mut w, 150)
+    assert fastest > 2.0 && fastest < 9.0
+    assert off < 0.08
+    // Four times the cord's length at rest is its limit.
+    assert longest < 0.36 * 4.0
+}
+
+test "lifting peels a hand off, pulling it sideways for as long does not" {
+    let w = alone(3)
+    run(mut w, 120, 0.0, 0.42, false)
+    let before = w.grips[0].stuck
+    let v = alone(3)
+    run(mut v, 120, 0.0, 0.42, false)
+    run(mut w, 45, 0.0, 0.42, true)
+    run(mut v, 45, 0.0, 0.60, false)
+    assert w.grips[0].stuck < before / 4
+    assert v.grips[0].stuck > before / 2
+}
+
+test "a bill comes to rest flat and falls asleep" {
+    let w = alone(4)
+    w.drop_bill(0, core.vec(-0.2, 0.15, -0.2), 0.4)
+    run(mut w, 240, 0.0, 0.42, false)
+    assert !w.bills[0].awake
+    let at = w.bill_at(0)
+    assert core.yof(at) >= 0.0 && core.yof(at) < 0.01
+    assert core.length(core.flat(at) - core.vec(-0.2, 0.0, -0.2)) < 0.12
+}
+
+fn paper_length(w: World) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0u64..ACROSS - 1 { sum += core.length(w.x[PAPERS + ACROSS * 2 + i + 1] - w.x[PAPERS + ACROSS * 2 + i]) }
+    sum
+}
+test "paper bends but doesn't stretch" {
+    let w = alone(5)
+    w.drop_bill(0, core.vec(0.0, 0.03, 0.20), 0.0)
+    run(mut w, 60, 0.0, 0.42, false)
+    run(mut w, 60, 0.0, 0.42, true)
+    assert paper_length(w) < WIDE * 1.04
+}
+
+test "a slap's landing is foreseen from its flight" {
+    let w = alone(6)
+    let (at, _) = w.landing(0)
+    let (middle, _) = w.middle(0)
+    assert core.length(at - core.flat(middle)) < 0.01
+}

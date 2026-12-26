@@ -1,0 +1,580 @@
+namespace soft
+
+// Everything soft on the table: four hands with their cords, and the bills. All of it is points that remember where
+// they were (extended position-based dynamics): each substep moves them freely, then puts right what is wrong with
+// the distances, volumes and contacts, and takes the speeds from what is left.
+
+pub const SEATS: u64 = 4
+pub const CORD: u64 = 28
+pub const BILLS: u64 = 36
+pub const ACROSS: u64 = 13
+pub const DOWN: u64 = 6
+pub const PAPER: u64 = 78
+/// Points of one seat: its hand, then its cord from the handle on.
+pub const BODY: u64 = hand.POINTS + CORD
+pub const PAPERS: u64 = SEATS * BODY
+pub const ALL: u64 = PAPERS + BILLS * PAPER
+
+pub const SUBSTEPS: u32 = 12
+pub const H: f32 = 0.0013888889
+/// Half the side of the table.
+pub const TABLE: f32 = 0.42
+/// The gel's skin lies this far outside its points.
+pub const SKIN: f32 = 0.0008
+/// Width and height of a bill.
+pub const WIDE: f32 = 0.156
+pub const TALL: f32 = 0.066
+
+@derive(Copy)
+pub struct Grip {
+    /// Somebody sits here.
+    pub taken: bool = false
+    pub hold: bool = false
+    pub at: simd<f32, 4>
+    pub speed: simd<f32, 4>
+    pub goal: simd<f32, 4>
+    /// Where the mouse was and moved last, and how fast it turns in circles, in radians a second (left is positive).
+    pub was: simd<f32, 4>
+    pub went: simd<f32, 4>
+    pub turn: f32 = 0.0
+    /// How much of the cord is let out, 0 to 1.
+    pub pay: f32 = 1.0
+    /// Seconds since the button was let go.
+    pub thrown: f32 = 9.0
+    /// Points stuck to the table and to bills, and how fast the hand moves.
+    pub stuck: u32 = 0
+    pub holds: u32 = 0
+    pub pace: f32 = 0.0
+    /// Seconds before another slap counts as one.
+    quiet: f32 = 0.0
+}
+
+/// What one point of a hand sticks to.
+@derive(Copy)
+pub struct Bond {
+    /// 0 nothing, 1 the table, 2 a bill.
+    pub kind: u32 = 0
+    pub strength: f32 = 0.0
+    /// Seconds before it can stick again.
+    pub rest: f32 = 0.0
+    /// The hardest it was hit lately, in m/s.
+    pub hit: f32 = 0.0
+    pub at: simd<f32, 4>
+    pub bill: u32 = 0
+    pub a: u32 = 0
+    pub b: u32 = 0
+    pub c: u32 = 0
+    pub wa: f32 = 0.0
+    pub wb: f32 = 0.0
+    pub wc: f32 = 0.0
+    pub side: f32 = 1.0
+}
+
+pub struct World {
+    pub x: Vec<simd<f32, 4>>
+    pub from: Vec<simd<f32, 4>>
+    pub v: Vec<simd<f32, 4>>
+    /// One over the mass; 0 for a point that nothing can push.
+    pub w: Vec<f32>
+    pub grips: [Grip; 4]
+    pub bonds: Vec<Bond>
+    pub bills: Vec<Bill>
+    pub tune: [f32; 17]
+    priv shape: Vec<Tet>
+    pub paper: Vec<Crease>
+    /// Rest lengths of the creases of every bill, which folding hard changes for good.
+    pub folds: Vec<f32>
+    pub near: Vec<Touch>
+    pub events: Vec<u32>
+    pub noise: core.Rng
+}
+
+@derive(Copy)
+pub struct Tet {
+    a: u32
+    b: u32
+    c: u32
+    d: u32
+    volume: f32
+    /// Columns of the inverse of the shape at rest.
+    r0: simd<f32, 4>
+    r1: simd<f32, 4>
+    r2: simd<f32, 4>
+}
+
+pub fn World.new(seed: u64) -> World {
+    let nothing = core.zero()
+    let still = Grip { at: nothing, speed: nothing, goal: nothing, was: nothing, went: nothing }
+    let free = Bond { at: nothing }
+    let w = World {
+        x: Vec.filled(ALL, nothing)
+        from: Vec.filled(ALL, nothing)
+        v: Vec.filled(ALL, nothing)
+        w: Vec.filled(ALL, 0.0f32)
+        grips: [still; 4]
+        bonds: Vec.filled(SEATS * hand.POINTS, free)
+        bills: Vec.with_capacity(BILLS)
+        tune: DEFAULTS
+        shape: Vec.with_capacity(hand.TETS)
+        paper: Vec.with_capacity(400)
+        folds: Vec.with_capacity(BILLS * 130)
+        near: Vec.with_capacity(4096)
+        events: Vec.with_capacity(1024)
+        noise: core.Rng.new(seed)
+    }
+    w.cut_gel()
+    w.cut_paper()
+    for s in 0u64..SEATS { w.lay_hand(s) }
+    w
+}
+
+pub fn World.tuned(w: World, which: u32) -> f32 { w.tune[which.to_u64()] }
+
+/// Notes something the page can hear or show.
+pub fn World.tell(mut w: World, kind: u32, seat: u64, strength: f32, at: simd<f32, 4>, number: u32) {
+    if w.events.len() >= (core.EVENT_WORDS * core.EVENT_CAP).to_u64() { return }
+    w.events.push(kind)
+    w.events.push(seat.to_u32())
+    w.events.push(std.f32.to_bits(strength))
+    w.events.push(std.f32.to_bits(core.xof(at)))
+    w.events.push(std.f32.to_bits(core.yof(at)))
+    w.events.push(std.f32.to_bits(core.zof(at)))
+    w.events.push(number)
+    w.events.push(0)
+}
+
+priv fn rest_point(i: u64) -> simd<f32, 4> { core.vec(hand.REST[i * 3], hand.REST[i * 3 + 1], hand.REST[i * 3 + 2]) }
+
+fn World.cut_gel(mut w: World) {
+    for t in 0u64..hand.TETS {
+        let (a, b, c, d) = (hand.TET[t * 4], hand.TET[t * 4 + 1], hand.TET[t * 4 + 2], hand.TET[t * 4 + 3])
+        let o = rest_point(a.to_u64())
+        let (e, f, g) = (rest_point(b.to_u64()) - o, rest_point(c.to_u64()) - o, rest_point(d.to_u64()) - o)
+        let six = core.dot(e, core.cross(f, g))
+        // Rows of the inverse of [e f g] are the cross products over the determinant. Kept as columns.
+        let (p, q, r) = (core.scale(core.cross(f, g), 1.0 / six), core.scale(core.cross(g, e), 1.0 / six), core.scale(core.cross(e, f), 1.0 / six))
+        w.shape.push(Tet {
+            a, b, c, d
+            volume: six / 6.0
+            r0: core.vec(core.xof(p), core.xof(q), core.xof(r))
+            r1: core.vec(core.yof(p), core.yof(q), core.yof(r))
+            r2: core.vec(core.zof(p), core.zof(q), core.zof(r))
+        })
+    }
+}
+
+/// Puts a seat's hand flat in front of it, its cord loose, and gives them their mass.
+pub fn World.lay_hand(mut w: World, seat: u64) {
+    let first = seat * BODY
+    let middle = core.vec(0.0, 0.0, 0.20)
+    let total: f32 = 0.0
+    for t in w.shape { total += t.volume }
+    let per = w.tune[core.TUNE_MASS.to_u64()] / total / 4.0
+    let mass: [f32; 400] = [0.0; 400]
+    for t in w.shape {
+        for i in [t.a, t.b, t.c, t.d] { mass[i.to_u64()] += t.volume * per }
+    }
+    for i in 0u64..hand.POINTS {
+        let at = core.seated(seat, rest_point(i) + middle + core.vec(0.0, 0.0050, 0.0))
+        w.x[first + i] = at
+        w.from[first + i] = at
+        w.v[first + i] = core.zero()
+        // The rim's points carry little gel; too light a point next to a heavy one makes the solver nervous.
+        w.w[first + i] = 1.0 / core.high(mass[i], 0.00008)
+        w.bonds[seat * hand.POINTS + i] = Bond { at: core.zero() }
+    }
+    let home = core.vec(0.0, w.tune[core.TUNE_LOW.to_u64()], TABLE)
+    let wrist = core.vec(0.0, 0.0050, 0.245)
+    for i in 0u64..CORD {
+        let t = i.to_f32() / CORD.to_f32()
+        let at = core.seated(seat, core.scale(home, 1.0 - t) + core.scale(wrist, t))
+        w.x[first + hand.POINTS + i] = at
+        w.from[first + hand.POINTS + i] = at
+        w.v[first + hand.POINTS + i] = core.zero()
+        w.w[first + hand.POINTS + i] = if i == 0 { 0.0 } else { 1.0 / 0.00035 }
+    }
+    let g = w.grips[seat]
+    g.at = core.seated(seat, home)
+    g.goal = g.at
+    g.was = g.at
+    g.went = core.zero()
+    g.turn = 0.0
+    g.speed = core.zero()
+    g.pay = 1.0
+    g.thrown = 9.0
+    w.grips[seat] = g
+}
+
+/// The middle of the wrist, where the cord ends.
+pub fn World.wrist(w: World, seat: u64) -> simd<f32, 4> {
+    let sum = core.zero()
+    for i in hand.WRIST { sum = sum + w.x[seat * BODY + i.to_u64()] }
+    core.scale(sum, 1.0 / hand.WRISTS.to_f32())
+}
+
+/// The middle of a hand and how it moves.
+pub fn World.middle(w: World, seat: u64) -> (simd<f32, 4>, simd<f32, 4>) {
+    let at = core.zero()
+    let speed = core.zero()
+    for i in 0u64..hand.POINTS {
+        at = at + w.x[seat * BODY + i]
+        speed = speed + w.v[seat * BODY + i]
+    }
+    let n = 1.0 / hand.POINTS.to_f32()
+    (core.scale(at, n), core.scale(speed, n))
+}
+
+/// What a seat's hand does: where it wants the handle, in the seat's own frame, and whether the button is held.
+pub fn World.command(mut w: World, seat: u64, x: f32, z: f32, hold: bool) {
+    let g = w.grips[seat]
+    if g.hold && !hold {
+        g.thrown = 0.0
+        let (at, speed) = w.middle(seat)
+        w.tell(core.EVENT_THROW, seat, core.length(speed), at, 0)
+    }
+    g.hold = hold
+    let y = w.tune[(if hold { core.TUNE_LIFT } else { core.TUNE_LOW }).to_u64()]
+    let to = core.seated(seat, core.vec(core.clamp(x, -0.40, 0.40), y, core.clamp(z, 0.16, 0.74)))
+    let went = core.flat(to - g.was)
+    let size = core.length(went) * core.length(g.went)
+    let turn: f32 = 0.0
+    if size > 0.00001 {
+        let bend = core.clamp(core.yof(core.cross(g.went, went)) / size, -1.0, 1.0)
+        turn = bend / core.DT
+    }
+    g.turn = g.turn + (turn - g.turn) * 0.12
+    g.was = to
+    g.went = went
+    // The wrist helps along what the arm does: it keeps the handle a little ahead of the hand on its way around.
+    let wrist = core.zero()
+    if hold && g.stuck + g.holds < 4 {
+        let (middle, _) = w.middle(seat)
+        let out = core.flat(middle - g.at)
+        let ahead = core.unit(core.cross(core.vec(0.0, 1.0, 0.0), out))
+        // It has no more to give to one that is fast already.
+        let more = core.clamp((3.2 - g.pace) * 0.7, 0.0, 1.0)
+        wrist = core.scale(ahead, core.clamp(g.turn / 12.0, -1.0, 1.0) * more * w.tune[core.TUNE_WRIST.to_u64()])
+    }
+    g.goal = to + wrist
+    w.grips[seat] = g
+}
+
+/// Advances one step of 1/60 s.
+pub fn World.step(mut w: World) {
+    w.bend_throws()
+    w.find_touches()
+    w.find_paper()
+    w.settle_paper()
+    for _ in 0u32..SUBSTEPS { w.substep() }
+    w.count()
+}
+
+/// Where a seat's hand would come down if nothing held it, and in how many seconds.
+pub fn World.landing(w: World, seat: u64) -> (simd<f32, 4>, f32) {
+    let (at, v) = w.middle(seat)
+    let g = w.tune[core.TUNE_GRAVITY.to_u64()]
+    let up = core.yof(v)
+    let t = (up + std.f32.sqrt(up * up + 2.0 * g * core.high(core.yof(at) - 0.01, 0.0))) / g
+    (core.flat(at) + core.scale(core.flat(v), t), t)
+}
+
+/// The one thing here that isn't physics: a hand in the air bends a little toward the bill it nearly hits.
+fn World.bend_throws(mut w: World) {
+    let aim = w.tune[core.TUNE_AIM.to_u64()]
+    for s in 0u64..SEATS {
+        let g = w.grips[s]
+        if !g.taken || g.hold || g.thrown > 0.30 || g.stuck + g.holds > 0 || aim <= 0.0 { continue }
+        let (to, t) = w.landing(s)
+        if t < 0.03 { continue }
+        let best = core.zero()
+        let least: f32 = 0.17
+        for b in 0u64..BILLS {
+            if !w.bills[b].used || w.bills[b].spared == s.to_u32() { continue }
+            let miss = core.flat(w.bill_at(b)) - to
+            if core.length(miss) < least {
+                least = core.length(miss)
+                best = miss
+            }
+        }
+        if least >= 0.17 { continue }
+        let push = core.scale(best, 0.22 / t)
+        let l = core.length(push)
+        let most = 0.30 * aim
+        if l > most { push = core.scale(push, most / l) }
+        for i in s * BODY..s * BODY + hand.POINTS { w.v[i] = w.v[i] + push }
+    }
+}
+
+fn World.substep(mut w: World) {
+    let g = core.vec(0.0, -w.tune[core.TUNE_GRAVITY.to_u64()] * H, 0.0)
+    let air = 1.0 - w.tune[core.TUNE_DAMP.to_u64()] * H
+    for s in 0u64..SEATS {
+        if !w.grips[s].taken { continue }
+        w.move_grip(s)
+        let first = s * BODY
+        for i in first..first + BODY {
+            let x = w.x[i]
+            w.from[i] = x
+            if w.w[i] == 0.0 { continue }
+            let v = core.scale(w.v[i], air) + g
+            w.v[i] = v
+            w.x[i] = x + core.scale(v, H)
+        }
+        w.x[first + hand.POINTS] = w.grips[s].at
+        w.pull_cord(s)
+        w.shape_gel(first)
+    }
+    w.move_paper(g)
+    w.part_touches()
+    for s in 0u64..SEATS {
+        if !w.grips[s].taken { continue }
+        w.stick(s)
+        w.rest_cord(s)
+    }
+    w.press_paper()
+    let back = 1.0 / H
+    for s in 0u64..SEATS {
+        if !w.grips[s].taken { continue }
+        let first = s * BODY
+        for i in first..first + BODY { w.v[i] = core.scale(w.x[i] - w.from[i], back) }
+        w.calm_cord(first + hand.POINTS)
+    }
+    w.calm_paper()
+    w.calm_touches()
+}
+
+/// The handle follows the mouse as an arm would: quickly, but not at once.
+fn World.move_grip(mut w: World, seat: u64) {
+    let g = w.grips[seat]
+    let want = core.scale(g.goal - g.at, 28.0)
+    let fast = core.length(want)
+    if fast > 5.0 { want = core.scale(want, 5.0 / fast) }
+    let t: f32 = 0.10
+    g.speed = g.speed + core.scale(want - g.speed, t)
+    g.at = g.at + core.scale(g.speed, H)
+    let short = w.tune[core.TUNE_GRIPPED.to_u64()]
+    // Letting go is quick; pulling the cord back in takes a moment.
+    g.pay = if g.hold { core.high(short, g.pay - H * 2.0) } else { core.low(1.0, g.pay + H * 14.0) }
+    g.thrown += H
+    w.grips[seat] = g
+}
+
+/// The cord. All its links are solved together, exactly, because a chain of light points with a heavy hand at the end
+/// would otherwise take hundreds of rounds to stop being too long.
+fn World.pull_cord(mut w: World, seat: u64) {
+    let first = seat * BODY + hand.POINTS
+    let grip = w.grips[seat]
+    let link = w.tune[core.TUNE_CORDLENGTH.to_u64()] / CORD.to_f32() * grip.pay
+    let k = w.tune[core.TUNE_CORD.to_u64()] / link
+    let wrist = w.wrist(seat)
+    let heavy: f32 = 0.0
+    let wrist_step = core.zero()
+    for i in hand.WRIST {
+        let q = seat * BODY + i.to_u64()
+        heavy += w.w[q]
+        wrist_step = wrist_step + core.scale(w.x[q] - w.from[q], 1.0 / hand.WRISTS.to_f32())
+    }
+    let n = hand.WRISTS.to_f32()
+    heavy = heavy / (n * n)
+
+    let dir: [simd<f32, 4>; 28] = [core.zero(); 28]
+    // How much too long each link is (0 for a loose one, which pushes nobody), and its row of the equations.
+    let over: [f32; 28] = [0.0; 28]
+    let diag: [f32; 28] = [1.0; 28]
+    for i in 0u64..CORD {
+        let far = i + 1 < CORD
+        let d = (if far { w.x[first + i + 1] } else { wrist }) - w.x[first + i]
+        let l = core.high(core.length(d), 0.000001)
+        dir[i] = core.scale(d, 1.0 / l)
+        if l <= link { continue }
+        // It gets hard toward the end of its reach, as rubber does.
+        let hard = core.high(l / link - 2.8, 0.0)
+        let stiff = k * (1.0 + hard * hard * 6.0)
+        // Rubber also resists being stretched quickly, and gives little of that back.
+        let lossy = k * w.tune[core.TUNE_LOSS.to_u64()] / (stiff * H)
+        let gone = core.dot(dir[i], (if far { w.x[first + i + 1] - w.from[first + i + 1] } else { wrist_step }) - (w.x[first + i] - w.from[first + i]))
+        over[i] = core.high((l - link + lossy * gone) / (1.0 + lossy), 0.0000001)
+        diag[i] = w.w[first + i] + (if far { w.w[first + i + 1] } else { heavy }) + 1.0 / (stiff * H * H * (1.0 + lossy))
+    }
+    // Down the chain, taking each link's share out of the next, and back up.
+    let next: [f32; 28] = [0.0; 28]
+    let pull: [f32; 28] = [0.0; 28]
+    for i in 0u64..CORD {
+        if over[i] <= 0.0 { continue }
+        let above = if i > 0 && over[i - 1] > 0.0 { -w.w[first + i] * core.dot(dir[i - 1], dir[i]) } else { 0.0 }
+        let below = if i + 1 < CORD && over[i + 1] > 0.0 { -w.w[first + i + 1] * core.dot(dir[i], dir[i + 1]) } else { 0.0 }
+        let (carry, had) = if i > 0 { (next[i - 1], pull[i - 1]) } else { (0.0f32, 0.0f32) }
+        let by = 1.0 / (diag[i] - above * carry)
+        next[i] = below * by
+        pull[i] = (over[i] - above * had) * by
+    }
+    for j in 1u64..CORD {
+        let i = CORD - 1 - j
+        pull[i] = pull[i] - next[i] * pull[i + 1]
+    }
+    for i in 0u64..CORD {
+        let p = core.scale(dir[i], pull[i])
+        w.x[first + i] = w.x[first + i] + core.scale(p, w.w[first + i])
+        if i + 1 < CORD {
+            w.x[first + i + 1] = w.x[first + i + 1] - core.scale(p, w.w[first + i + 1])
+        } else {
+            for q in hand.WRIST {
+                let at = seat * BODY + q.to_u64()
+                w.x[at] = w.x[at] - core.scale(p, w.w[at] / n)
+            }
+        }
+    }
+}
+
+/// Stable neo-Hookean gel: one constraint for the shape and one for the volume of every tetrahedron.
+fn World.shape_gel(mut w: World, first: u64) {
+    let gel = w.tune[core.TUNE_GEL.to_u64()]
+    let bulk = w.tune[core.TUNE_BULK.to_u64()]
+    let rest = 1.0
+    let hh = 1.0 / (H * H)
+    let lossy_time = w.tune[core.TUNE_GELLOSS.to_u64()]
+    for n in 0u64..hand.TETS {
+        let t = w.shape[n]
+        let (ia, ib, ic, id) = (first + t.a.to_u64(), first + t.b.to_u64(), first + t.c.to_u64(), first + t.d.to_u64())
+        let (wa, wb, wc, wd) = (w.w[ia], w.w[ib], w.w[ic], w.w[id])
+        let (xa, xb, xc, xd) = (w.x[ia], w.x[ib], w.x[ic], w.x[id])
+        let soft_shape = hh / (gel * t.volume)
+        let lossy = lossy_time / H
+        let soft_bulk = hh / (bulk * t.volume)
+        let (r00, r01, r02) = (core.xof(t.r0), core.yof(t.r0), core.zof(t.r0))
+        let (r10, r11, r12) = (core.xof(t.r1), core.yof(t.r1), core.zof(t.r1))
+        let (r20, r21, r22) = (core.xof(t.r2), core.yof(t.r2), core.zof(t.r2))
+        // Shape.
+        let (e, f, g) = (xb - xa, xc - xa, xd - xa)
+        let f0 = core.scale(e, r00) + core.scale(f, r01) + core.scale(g, r02)
+        let f1 = core.scale(e, r10) + core.scale(f, r11) + core.scale(g, r12)
+        let f2 = core.scale(e, r20) + core.scale(f, r21) + core.scale(g, r22)
+        let c = std.f32.sqrt(core.dot(f0, f0) + core.dot(f1, f1) + core.dot(f2, f2))
+        if c > 0.000001 {
+            let ic1 = 1.0 / c
+            let gb = core.scale(core.scale(f0, r00) + core.scale(f1, r10) + core.scale(f2, r20), ic1)
+            let gc = core.scale(core.scale(f0, r01) + core.scale(f1, r11) + core.scale(f2, r21), ic1)
+            let gd = core.scale(core.scale(f0, r02) + core.scale(f1, r12) + core.scale(f2, r22), ic1)
+            let ga = core.zero() - gb - gc - gd
+            let gone = core.dot(ga, xa - w.from[ia]) + core.dot(gb, xb - w.from[ib]) + core.dot(gc, xc - w.from[ic]) + core.dot(gd, xd - w.from[id])
+            let s = -(c + lossy * gone) / ((1.0 + lossy) * (wa * core.dot(ga, ga) + wb * core.dot(gb, gb) + wc * core.dot(gc, gc) + wd * core.dot(gd, gd)) + soft_shape)
+            xa = xa + core.scale(ga, s * wa)
+            xb = xb + core.scale(gb, s * wb)
+            xc = xc + core.scale(gc, s * wc)
+            xd = xd + core.scale(gd, s * wd)
+        }
+        // Volume.
+        let (e2, f2b, g2) = (xb - xa, xc - xa, xd - xa)
+        let h0 = core.scale(e2, r00) + core.scale(f2b, r01) + core.scale(g2, r02)
+        let h1 = core.scale(e2, r10) + core.scale(f2b, r11) + core.scale(g2, r12)
+        let h2 = core.scale(e2, r20) + core.scale(f2b, r21) + core.scale(g2, r22)
+        let (k0, k1, k2) = (core.cross(h1, h2), core.cross(h2, h0), core.cross(h0, h1))
+        let v = core.dot(h0, k0) - rest
+        let gb = core.scale(k0, r00) + core.scale(k1, r10) + core.scale(k2, r20)
+        let gc = core.scale(k0, r01) + core.scale(k1, r11) + core.scale(k2, r21)
+        let gd = core.scale(k0, r02) + core.scale(k1, r12) + core.scale(k2, r22)
+        let ga = core.zero() - gb - gc - gd
+        let s = -v / (wa * core.dot(ga, ga) + wb * core.dot(gb, gb) + wc * core.dot(gc, gc) + wd * core.dot(gd, gd) + soft_bulk)
+        w.x[ia] = xa + core.scale(ga, s * wa)
+        w.x[ib] = xb + core.scale(gb, s * wb)
+        w.x[ic] = xc + core.scale(gc, s * wc)
+        w.x[id] = xd + core.scale(gd, s * wd)
+    }
+}
+
+/// Over the table's top, where it was the moment before as well. What comes at the table from the side or from below
+/// is not lifted onto it.
+@inline(always)
+pub fn over_table(x: simd<f32, 4>, from: simd<f32, 4>) -> bool {
+    std.f32.abs(core.xof(x)) < TABLE && std.f32.abs(core.zof(x)) < TABLE && core.yof(from) > -0.002
+}
+/// The table's edge: what is inside it goes out sideways, the short way.
+@inline(always)
+pub fn beside_table(x: simd<f32, 4>, from: simd<f32, 4>) -> simd<f32, 4> {
+    let (px, py, pz) = (core.xof(x), core.yof(x), core.zof(x))
+    let (ax, az) = (std.f32.abs(px), std.f32.abs(pz))
+    if ax >= TABLE || az >= TABLE || py > 0.0 || py < -0.035 || core.yof(from) > -0.002 { return x }
+    if core.yof(from) <= -0.034 { return core.vec(px, -0.035, pz) }
+    if ax > az { core.vec(if px > 0.0 { TABLE } else { -TABLE }, py, pz) } else { core.vec(px, py, if pz > 0.0 { TABLE } else { -TABLE }) }
+}
+
+/// The cord lies on the table and rubs over it.
+fn World.rest_cord(mut w: World, seat: u64) {
+    let first = seat * BODY + hand.POINTS
+    // It is thick enough not to fold: every point is pushed a little toward the line between its neighbors.
+    for i in first + 1..first + CORD - 1 {
+        let d = core.scale(w.x[i - 1] + w.x[i + 1], 0.5) - w.x[i]
+        w.x[i] = w.x[i] + core.scale(d, 0.10)
+        if i > first + 1 { w.x[i - 1] = w.x[i - 1] - core.scale(d, 0.05) }
+        w.x[i + 1] = w.x[i + 1] - core.scale(d, 0.05)
+    }
+    let r: f32 = 0.0028
+    for i in first + 1..first + CORD {
+        let x = w.x[i]
+        let y = core.yof(x)
+        if y >= r { continue }
+        if !over_table(x, w.from[i]) {
+            w.x[i] = beside_table(x, w.from[i])
+            continue
+        }
+        let slid = core.flat(x - w.from[i])
+        let l = core.length(slid)
+        let grab = if l > 0.0000001 { core.low(1.0, 0.6 * (r - y) / l) } else { 1.0 }
+        w.x[i] = x + core.vec(0.0, r - y, 0.0) - core.scale(slid, grab)
+    }
+}
+
+/// Rubber loses speed inside itself, or the cord would ring like a string.
+fn World.calm_cord(mut w: World, first: u64) {
+    let before = w.v[first]
+    for i in first + 1..first + CORD - 1 {
+        let v = w.v[i]
+        let mean = core.scale(before + w.v[i + 1], 0.5)
+        before = v
+        w.v[i] = v + core.scale(mean - v, 0.12)
+    }
+}
+
+fn World.count(mut w: World) {
+    for s in 0u64..SEATS {
+        let g = w.grips[s]
+        if !g.taken { continue }
+        let had = g.stuck + g.holds
+        g.stuck = 0
+        g.holds = 0
+        for i in 0u64..hand.POINTS {
+            let k = w.bonds[s * hand.POINTS + i].kind
+            if k == 1 { g.stuck += 1 }
+            if k == 2 { g.holds += 1 }
+        }
+        let (at, speed) = w.middle(s)
+        let has = g.stuck + g.holds
+        // Down with a smack, or the last of it coming off.
+        g.quiet = core.high(g.quiet - core.DT, 0.0)
+        if has > had + 7 && g.pace > 0.9 && g.quiet <= 0.0 {
+            w.tell(core.EVENT_SLAP, s, g.pace, at, has)
+            g.quiet = 0.30
+        }
+        if had >= 5 && has < 5 { w.tell(core.EVENT_PEEL, s, core.length(speed), at, had) }
+        g.pace = core.length(speed)
+        w.grips[s] = g
+    }
+}
+
+/// How large a hand is by its tetrahedra, in cubic meters.
+pub fn World.volume(w: World, seat: u64) -> f32 {
+    let sum: f32 = 0.0
+    let first = seat * BODY
+    for t in w.shape {
+        let o = w.x[first + t.a.to_u64()]
+        sum += core.dot(w.x[first + t.b.to_u64()] - o, core.cross(w.x[first + t.c.to_u64()] - o, w.x[first + t.d.to_u64()] - o)) / 6.0
+    }
+    sum
+}
+/// How long a cord is now, in meters.
+pub fn World.reach(w: World, seat: u64) -> f32 {
+    let first = seat * BODY + hand.POINTS
+    let sum: f32 = core.length(w.wrist(seat) - w.x[first + CORD - 1])
+    for i in first..first + CORD - 1 { sum += core.length(w.x[i + 1] - w.x[i]) }
+    sum
+}

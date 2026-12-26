@@ -1,0 +1,353 @@
+namespace game
+
+// The rules: bills come down in the middle one after another, whoever drags one into their own zone has it, and
+// whoever has $100 first, or most when the time is up, wins. A bill on a pile can be slapped and dragged away again.
+
+pub const NOBODY: u32 = 9
+pub const GOAL: u32 = 100
+pub const MINUTES: f32 = 5.0
+/// What the bills are worth, in the order they come. Never less than the one before.
+const WORTH: [u32; 36] = [1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 5, 5, 5, 5, 5, 5, 10, 10, 10, 10, 10, 10, 20, 20, 20, 20, 20, 20, 50, 50, 50, 50, 50, 50, 50, 50]
+
+/// A seat's zone in its own frame: this far to each side of its middle, and from here to the edge and into the lap.
+const ZONE_SIDE: f32 = 0.22
+const ZONE_FROM: f32 = 0.235
+const ZONE_TO: f32 = 0.60
+/// Where a pile grows: beside the handle, not under it.
+const PILE_X: f32 = 0.115
+const PILE_Z: f32 = 0.335
+/// How long a bill must lie in a zone without anyone else's hand on it.
+const BANKS: f32 = 0.30
+
+@derive(Copy)
+pub struct Note {
+    pub value: u32 = 0
+    pub owner: u32 = 9
+    /// In whose zone it lies, and for how long nobody else has touched it there.
+    zone: u32 = 9
+    still: f32 = 0.0
+    /// It hasn't been on anybody's pile yet.
+    pub fresh: bool = true
+    /// Seconds since it was dealt.
+    pub age: f32 = 0.0
+}
+
+pub struct Game {
+    pub world: soft.World
+    pub tick: u32
+    pub phase: u32
+    /// Seconds left of the phase.
+    pub clock: f32
+    pub winner: u32
+    pub notes: [Note; 36]
+    pub money: [u32; 4]
+    /// Bills dealt so far, and seconds until the next.
+    dealt: u64
+    wait: f32
+    seconds: f32
+    pub chance: core.Rng
+    pub bots: [bot.Mind; 4]
+    pub human: [bool; 4]
+}
+
+/// `seats` has a bit for every seat that is played, by a person or a bot. `level` of the bots is 0 to 2.
+pub fn Game.new(seed: u64, seats: u32, level: u32, seconds: f32) -> Game {
+    let chance = core.Rng.new(seed)
+    let world = soft.World.new(seed ^ 0x51a9)
+    let mind = bot.Mind { level: if level > 2 { 2 } else { level }, aim: core.zero(), dice: chance }
+    let g = Game {
+        world: move world
+        tick: 0
+        phase: core.PHASE_READY
+        clock: 3.0
+        winner: NOBODY
+        notes: [Note {}; 36]
+        money: [0; 4]
+        dealt: 0
+        wait: 0.2
+        seconds: if seconds > 0.0 { seconds } else { MINUTES * 60.0 }
+        chance
+        bots: [mind; 4]
+        human: [false; 4]
+    }
+    for s in 0u64..soft.SEATS {
+        let grip = g.world.grips[s]
+        grip.taken = (seats >> s.to_u32()) & 1 != 0
+        g.world.grips[s] = grip
+        let m = g.bots[s]
+        m.dice = core.Rng.new(g.chance.next())
+        g.bots[s] = m
+    }
+    g
+}
+
+/// One step of 1/60 s. `input` has IN_WORDS words for each seat.
+pub fn Game.step(mut g: Game, input: [u32]) {
+    g.world.events.clear()
+    g.tick += 1
+    for s in 0u64..soft.SEATS {
+        if !g.world.grips[s].taken { continue }
+        let at = s * core.IN_WORDS.to_u64()
+        let flags = input[at + core.IN_FLAGS.to_u64()]
+        g.human[s] = flags & core.FLAG_HUMAN != 0
+        if g.human[s] {
+            g.world.command(s, number(input[at]), number(input[at + 1]), flags & core.FLAG_HOLD != 0)
+        } else {
+            let mind = g.bots[s]
+            let (x, z, hold) = mind.think(g.world, g.sights(s), s)
+            g.bots[s] = mind
+            g.world.command(s, x, z, hold)
+        }
+    }
+    g.world.step()
+    g.pass_time()
+    if g.phase != core.PHASE_READY && g.phase != core.PHASE_OVER {
+        g.judge()
+        g.deal()
+    }
+    if g.phase != core.PHASE_READY { g.tidy() }
+}
+
+/// What the page sends may be anything; a number that isn't one counts as 0.
+priv fn number(bits: u32) -> f32 {
+    let x = std.f32.from_bits(bits)
+    if x > -10.0 && x < 10.0 { x } else { 0.0 }
+}
+
+fn Game.pass_time(mut g: Game) {
+    let before = std.f32.ceil(g.clock)
+    if g.phase != core.PHASE_OVER && g.phase != core.PHASE_SUDDEN { g.clock = core.high(g.clock - core.DT, 0.0) }
+    let after = std.f32.ceil(g.clock)
+    if g.phase == core.PHASE_READY {
+        if after < before || g.tick == 1 { g.world.tell(core.EVENT_COUNT, 0, after, core.zero(), after.to_u32()) }
+        if g.clock <= 0.0 {
+            g.phase = core.PHASE_PLAY
+            g.clock = g.seconds
+        }
+    } else if g.phase == core.PHASE_PLAY {
+        if after < before && after <= 10.0 && after > 0.0 { g.world.tell(core.EVENT_COUNT, 0, after, core.zero(), after.to_u32()) }
+        if g.clock <= 0.0 {
+            let (best, alone) = g.leader()
+            if alone { g.end(best) } else { g.phase = core.PHASE_SUDDEN }
+        }
+    } else if g.phase == core.PHASE_SUDDEN {
+        let (best, alone) = g.leader()
+        if alone { g.end(best) }
+    }
+}
+
+/// The richest seat, and whether nobody else is as rich.
+fn Game.leader(g: Game) -> (u64, bool) {
+    let best: u64 = 0
+    let most: u32 = 0
+    let alone = false
+    for s in 0u64..soft.SEATS {
+        if !g.world.grips[s].taken { continue }
+        if g.money[s] > most {
+            most = g.money[s]
+            best = s
+            alone = true
+        } else if g.money[s] == most {
+            alone = false
+        }
+    }
+    (best, alone)
+}
+
+fn Game.end(mut g: Game, seat: u64) {
+    g.phase = core.PHASE_OVER
+    g.winner = seat.to_u32()
+    g.clock = 0.0
+    g.world.tell(core.EVENT_WIN, seat, g.money[seat].to_f32(), core.zero(), g.money[seat])
+}
+
+/// The seat in whose zone a place is, and whether that is over the edge, in the lap.
+fn zone_of(at: simd<f32, 4>) -> (u32, bool) {
+    for s in 0u64..soft.SEATS {
+        let p = core.unseated(s, at)
+        if std.f32.abs(core.xof(p)) < ZONE_SIDE && core.zof(p) > ZONE_FROM && core.zof(p) < ZONE_TO { return (s.to_u32(), core.zof(p) > soft.TABLE - 0.02) }
+    }
+    (NOBODY, false)
+}
+
+fn Game.judge(mut g: Game) {
+    for b in 0u64..soft.BILLS {
+        if !g.world.bills[b].used { continue }
+        let n = g.notes[b]
+        n.age += core.DT
+        let at = g.world.bill_at(b)
+        let (zone, lap) = zone_of(at)
+        let z = if zone < 4 && g.world.grips[zone.to_u64()].taken { zone } else { NOBODY }
+        let foreign = false
+        let held = false
+        for s in 0u64..soft.SEATS {
+            if !g.world.grips[s].taken { continue }
+            let points = g.world.grabbed(s, b)
+            if points > 0 {
+                held = true
+                if s.to_u32() != z { foreign = true }
+            }
+        }
+        // Dragged off its pile, it is nobody's until it lies on another.
+        if n.owner != NOBODY && z != n.owner {
+            n.owner = NOBODY
+            let bill = g.world.bills[b]
+            bill.spared = NOBODY
+            bill.rough = 1.0
+            g.world.bills[b] = bill
+            g.world.wake_around(at)
+        }
+        if z != NOBODY && z == n.zone && !foreign { n.still += core.DT } else { n.still = 0.0 }
+        n.zone = z
+        if z != NOBODY && n.owner == NOBODY && n.still > BANKS && core.yof(at) < 0.08 {
+            let seat = z.to_u64()
+            g.world.tell(if n.fresh { core.EVENT_BANK } else { core.EVENT_STEAL }, seat, n.value.to_f32(), at, n.value)
+            n.owner = z
+            n.fresh = false
+            g.world.let_go(b, .Some(seat))
+            // One that hangs over the edge is picked up and laid on the pile.
+            if lap || core.yof(at) < -0.01 { g.world.drop_bill(b, pile(seat) + core.vec(0.0, 0.05, 0.0), g.chance.range(-0.2, 0.2) + seat.to_f32() * core.PI * 0.5) }
+            let bill = g.world.bills[b]
+            bill.spared = z
+            bill.rough = 3.0
+            g.world.bills[b] = bill
+        }
+        // Lost over the edge, it is dealt again.
+        if !held && core.yof(at) < -0.20 {
+            g.world.remove_bill(b)
+            g.throw_in(b)
+            n = Note { value: n.value }
+        }
+        g.notes[b] = n
+    }
+    for s in 0u64..soft.SEATS {
+        let sum: u32 = 0
+        for n in g.notes { if n.value > 0 && n.owner == s.to_u32() { sum += n.value } }
+        g.money[s] = sum
+        if sum >= GOAL && g.phase != core.PHASE_OVER { g.end(s) }
+    }
+}
+
+fn pile(seat: u64) -> simd<f32, 4> { core.seated(seat, core.vec(PILE_X, 0.0, PILE_Z)) }
+
+/// A bill appears over the middle of the table.
+fn Game.throw_in(mut g: Game, b: u64) {
+    let at = core.vec(g.chance.range(-0.03, 0.03), 0.22, g.chance.range(-0.03, 0.03))
+    g.world.drop_bill(b, at, g.chance.range(0.0, core.TAU))
+    g.world.tell(core.EVENT_DEAL, 0, g.notes[b].value.to_f32(), at, g.notes[b].value)
+}
+
+/// The next bill comes once the last one is on somebody's pile, or when nobody gets it home for long.
+fn Game.deal(mut g: Game) {
+    let open: u32 = 0
+    let oldest: f32 = 0.0
+    for b in 0u64..soft.BILLS {
+        if g.world.bills[b].used && g.notes[b].fresh {
+            open += 1
+            oldest = core.high(oldest, g.notes[b].age)
+        }
+    }
+    if open >= 2 || open == 1 && oldest < 25.0 {
+        g.wait = 2.2
+        return
+    }
+    g.wait -= core.DT
+    if g.wait > 0.0 || g.dealt >= soft.BILLS { return }
+    let b = g.dealt
+    g.notes[b] = Note { value: WORTH[b] }
+    g.throw_in(b)
+    g.dealt += 1
+    g.wait = 0.8
+}
+
+/// The hand that isn't slapping pushes a banked bill onto the pile.
+fn Game.tidy(mut g: Game) {
+    for b in 0u64..soft.BILLS {
+        let n = g.notes[b]
+        if !g.world.bills[b].used || n.owner == NOBODY || !g.world.bills[b].awake { continue }
+        let taken = false
+        for s in 0u64..soft.SEATS { if g.world.grabbed(s, b) > 0 { taken = true } }
+        if taken { continue }
+        // Each lies a little differently.
+        let odd = core.vec(((b * 7 % 5).to_f32() - 2.0) * 0.004, 0.0, ((b * 11 % 7).to_f32() - 3.0) * 0.003)
+        let away = core.flat(pile(n.owner.to_u64()) + odd - g.world.bill_at(b))
+        let l = core.length(away)
+        if l < 0.004 { continue }
+        let by = core.scale(away, core.low(0.10, 0.012 / l))
+        g.world.shift_bill(b, by)
+    }
+}
+
+/// What a bot can see of the bills.
+fn Game.sights(g: Game, seat: u64) -> [bot.Sight; 36] {
+    let all: [bot.Sight; 36] = [bot.Sight { at: core.zero() }; 36]
+    for b in 0u64..soft.BILLS {
+        if !g.world.bills[b].used { continue }
+        let n = g.notes[b]
+        all[b] = bot.Sight { value: n.value, owner: n.owner, layer: g.world.bills[b].layer, at: g.world.bill_at(b), mine: n.owner == seat.to_u32() }
+    }
+    all
+}
+
+/// The match for the page, by the STATE, SEAT and BILL groups.
+pub fn Game.show(g: Game, mut to: [u32]) -> u32 {
+    let seats = core.STATE_SEATS.to_u64()
+    let bills = seats + soft.SEATS * core.SEAT_WORDS.to_u64()
+    let words = bills + soft.BILLS * core.BILL_WORDS.to_u64()
+    if to.len() < words { return 0 }
+    to[core.STATE_TICK.to_u64()] = g.tick
+    to[core.STATE_PHASE.to_u64()] = g.phase
+    to[core.STATE_CLOCK.to_u64()] = std.f32.to_bits(g.clock)
+    to[core.STATE_WINNER.to_u64()] = g.winner
+    let value: u32 = 0
+    for b in 0u64..soft.BILLS { if g.world.bills[b].used && g.notes[b].fresh { value = g.notes[b].value } }
+    to[core.STATE_VALUE.to_u64()] = value
+    for s in 0u64..soft.SEATS {
+        let at = seats + s * core.SEAT_WORDS.to_u64()
+        let k = g.world.grips[s]
+        to[at + core.SEAT_GRIPX.to_u64()] = std.f32.to_bits(core.xof(k.at))
+        to[at + core.SEAT_GRIPY.to_u64()] = std.f32.to_bits(core.yof(k.at))
+        to[at + core.SEAT_GRIPZ.to_u64()] = std.f32.to_bits(core.zof(k.at))
+        to[at + core.SEAT_MONEY.to_u64()] = g.money[s]
+        to[at + core.SEAT_STUCK.to_u64()] = k.stuck
+        to[at + core.SEAT_HOLDS.to_u64()] = k.holds
+        to[at + core.SEAT_SPEED.to_u64()] = std.f32.to_bits(k.pace)
+        to[at + core.SEAT_PAY.to_u64()] = (if k.taken { 1 } else { 0 }) + (if g.human[s] { 2 } else { 0 }) + (if k.hold { 4 } else { 0 })
+    }
+    for b in 0u64..soft.BILLS {
+        let at = bills + b * core.BILL_WORDS.to_u64()
+        let used = g.world.bills[b].used
+        to[at + core.BILL_VALUE.to_u64()] = if used { g.notes[b].value } else { 0 }
+        to[at + core.BILL_OWNER.to_u64()] = g.notes[b].owner
+        to[at + core.BILL_LAYER.to_u64()] = g.world.bills[b].layer
+        to[at + 3] = 0
+    }
+    words.to_u32()
+}
+
+/// Equal for equal seeds and inputs, on every computer.
+@overflow(wrap)
+pub fn Game.hash(g: Game) -> u32 {
+    let h: u32 = 2166136261
+    for i in 0u64..soft.ALL {
+        h = (h ^ std.f32.to_bits(core.xof(g.world.x[i]))) * 16777619
+        h = (h ^ std.f32.to_bits(core.yof(g.world.x[i]))) * 16777619
+        h = (h ^ std.f32.to_bits(core.zof(g.world.x[i]))) * 16777619
+    }
+    for m in g.money { h = (h ^ m) * 16777619 }
+    (h ^ g.tick) * 16777619
+}
+
+/// Keeps only one seat in the match, for a copy that is thrown away after a few steps.
+pub fn Game.solo(mut g: Game, seat: u64) {
+    for s in 0u64..soft.SEATS {
+        if s == seat { continue }
+        let grip = g.world.grips[s]
+        grip.taken = false
+        g.world.grips[s] = grip
+    }
+    g.world.tune[core.TUNE_AIM.to_u64()] = 0.0
+    for b in 0u64..soft.BILLS { g.world.bills[b] = soft.Bill {} }
+    g.phase = core.PHASE_READY
+    g.clock = 100.0
+}

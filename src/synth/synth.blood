@@ -1,0 +1,104 @@
+namespace synth
+
+// Every sound of the game, made from noise and sines when the page loads: 48000 mono samples a second.
+
+pub const RATE: f32 = 48000.0
+
+/// How long each sound is, in samples. By the SOUND group.
+pub fn length(id: u32) -> u32 {
+    if id == core.SOUND_SLAP { 16000 } else if id == core.SOUND_PEEL { 15000 } else if id == core.SOUND_THROW { 17000 } else if id == core.SOUND_PAPER { 14000 } else if id == core.SOUND_BANK { 34000 } else if id == core.SOUND_STEAL { 30000 } else if id == core.SOUND_DEAL { 26000 } else if id == core.SOUND_WIN { 110000 } else if id == core.SOUND_COUNT { 9000 } else if id == core.SOUND_WHIRL { 96000 } else if id == core.SOUND_GO { 26000 } else { 0 }
+}
+
+/// Two poles that let one pitch through: the body of nearly every sound here.
+@derive(Copy)
+struct Ring { a: f32 = 0.0, b: f32 = 0.0 }
+fn Ring.pass(mut r: Ring, x: f32, pitch: f32, sharp: f32) -> f32 {
+    // A state-variable filter; it stays stable while the pitch moves.
+    let f = 2.0 * std.f32.sin(core.PI * core.clamp(pitch, 20.0, 11000.0) / RATE)
+    r.a = r.a + f * r.b
+    let rest = x - r.a - r.b / sharp
+    r.b = r.b + f * rest
+    r.b
+}
+
+fn fade(t: f32, seconds: f32) -> f32 { std.f32.exp(-t / seconds) }
+fn tone(t: f32, pitch: f32) -> f32 { std.f32.sin(core.TAU * pitch * t) }
+/// A struck bar of a toy xylophone.
+fn bar(t: f32, pitch: f32) -> f32 {
+    if t < 0.0 { return 0.0 }
+    (tone(t, pitch) * fade(t, 0.20) + 0.35 * tone(t, pitch * 3.93) * fade(t, 0.06) + 0.12 * tone(t, pitch * 9.2) * fade(t, 0.02)) * core.low(t * 900.0, 1.0)
+}
+
+/// `to` is as long as `length` says.
+pub fn render(id: u32, mut to: [f32]) {
+    let dice = core.Rng.new(id.to_u64() * 77 + 5)
+    let one = Ring {}
+    let two = Ring {}
+    let three = Ring {}
+    let grain: f32 = 0.0
+    let loud: f32 = 0.0
+    let count = to.len()
+    let whole = count.to_f32() / RATE
+    for i in 0u64..count {
+        let t = i.to_f32() / RATE
+        let n = dice.range(-1.0, 1.0)
+        let part = t / whole
+        let s: f32 = 0.0
+        if id == core.SOUND_SLAP {
+            // The crack of the first touch, the flesh behind it, the table under it, and a wet squelch as it settles.
+            let crack = two.pass(n, 2600.0 - 9000.0 * t, 1.1) * fade(t, 0.010) * 1.5
+            let flesh = one.pass(n, 620.0 - 900.0 * t, 1.6) * fade(t, 0.034) * 1.5
+            let thump = std.f32.sin(core.TAU * (92.0 * t + 1.6 * (1.0 - fade(t, 0.018)))) * fade(t, 0.055) * 0.9
+            let wet = three.pass(n, 1100.0 + 1500.0 * std.f32.sin(t * 70.0) * fade(t, 0.09), 6.0) * core.low(t * 40.0, 1.0) * fade(t, 0.07) * 0.32
+            s = (crack + flesh + thump + wet) * core.low(t * 6000.0, 1.0)
+        } else if id == core.SOUND_PEEL {
+            // Many small bonds letting go one after another, faster toward the end, then a last pop.
+            if dice.unit() < 0.0011 + 0.0075 * part * part { grain = dice.range(0.4, 1.0) }
+            loud = loud + (grain - loud) * 0.20
+            grain = grain * 0.985
+            s = one.pass(n * loud, 1300.0 + 2100.0 * part, 3.0) * 1.5 * core.low((1.0 - part) * 9.0, 1.0)
+            let p = t - whole * 0.82
+            if p > 0.0 { s += std.f32.sin(core.TAU * (340.0 * p + 900.0 * p * p * 4.0)) * fade(p, 0.012) * 0.8 }
+        } else if id == core.SOUND_THROW {
+            let swell = std.f32.sin(core.PI * core.low(part * 1.15, 1.0))
+            s = (one.pass(n, 420.0 + 1500.0 * swell, 2.2) * 0.5 + two.pass(n, 900.0 + 2600.0 * swell, 3.0) * 0.22) * swell * swell
+        } else if id == core.SOUND_PAPER || id == core.SOUND_DEAL {
+            // Stiff paper: crackles through a thin sheet, and a flutter when it is dealt.
+            if dice.unit() < 0.006 * (1.0 - part) { grain = dice.range(0.3, 1.0) }
+            loud = loud + (grain - loud) * 0.35
+            grain = grain * 0.978
+            let flap = if id == core.SOUND_DEAL { 0.45 * (0.5 + 0.5 * std.f32.sin(core.TAU * (13.0 * t + 14.0 * t * t))) * (1.0 - part) } else { 0.12 * fade(t, 0.05) }
+            s = (one.pass(n, 3400.0, 1.0) * 0.5 + two.pass(n, 6200.0, 1.6) * 0.5) * (loud + flap) * core.low((1.0 - part) * 6.0, 1.0)
+        } else if id == core.SOUND_BANK {
+            s = one.pass(n, 4200.0, 1.0) * fade(t, 0.030) * 0.35 + (bar(t - 0.03, 1046.5) + bar(t - 0.12, 1568.0)) * 0.42
+        } else if id == core.SOUND_STEAL {
+            s = one.pass(n, 4200.0, 1.0) * fade(t, 0.030) * 0.35 + (bar(t - 0.02, 1174.7) + bar(t - 0.09, 1396.9) + bar(t - 0.16, 1760.0)) * 0.36
+        } else if id == core.SOUND_WIN {
+            let song: [f32; 9] = [523.25, 659.26, 783.99, 1046.5, 783.99, 1046.5, 1318.5, 1568.0, 2093.0]
+            let when: [f32; 9] = [0.0, 0.13, 0.26, 0.39, 0.60, 0.73, 0.86, 1.05, 1.24]
+            for k in 0u64..9 { s += bar(t - when[k], song[k]) * 0.34 }
+            s += (bar(t - 1.24, 1046.5) + bar(t - 1.24, 1318.5) + bar(t - 1.24, 1568.0)) * 0.22
+        } else if id == core.SOUND_COUNT {
+            s = bar(t, 880.0) * 0.6
+        } else if id == core.SOUND_GO {
+            s = (bar(t, 1318.5) + bar(t, 1760.0)) * 0.45
+        } else if id == core.SOUND_WHIRL {
+            // A loop, whose end runs into its beginning; the page sets how loud and how high it is.
+            let turn = one.pass(n, 700.0, 1.4) * 0.6 + two.pass(n, 1500.0, 2.0) * 0.25
+            s = turn * core.low(core.low(part, 1.0 - part) * 30.0, 1.0)
+        }
+        // A soft ceiling instead of a hard one.
+        to[i] = std.f32.tanh(s) * core.low((1.0 - part) * 40.0, 1.0)
+    }
+}
+
+test "every sound is audible, stays in range and ends quietly" {
+    for id in 0u32..core.SOUND_KINDS {
+        let to = Vec.filled(length(id).to_u64(), 0.0f32)
+        render(id, mut to)
+        let most: f32 = 0.0
+        for x in to { most = core.high(most, std.f32.abs(x)) }
+        assert most > 0.1 && most <= 1.0
+        assert std.f32.abs(to[to.len() - 1]) < 0.05
+    }
+}

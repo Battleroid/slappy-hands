@@ -1,0 +1,12 @@
+{
+  "name": "slappy",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "start": "node server/server.mjs",
+    "test": "node tools/test.mjs"
+  },
+  "engines": { "node": ">=22" },
+  "dependencies": { "ws": "8.23.1" }
+}
